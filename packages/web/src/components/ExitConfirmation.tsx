@@ -8,16 +8,38 @@ export const ExitConfirmation: React.FC<{
   useEffect(() => {
     const dialog = dialogRef.current;
     const previousFocus = document.activeElement;
-    dialog?.showModal();
+    if (dialog && !dialog.open) {
+      dialog.showModal();
+    }
     return () => {
-      dialog?.close();
+      if (dialog?.open) {
+        dialog.close();
+      }
       if (previousFocus instanceof HTMLElement) previousFocus.focus();
     };
   }, []);
   return (
-    <dialog ref={dialogRef} className="exit-confirmation"
-      aria-labelledby="exit-confirmation-title" aria-describedby="exit-confirmation-description"
-      onCancel={(event) => { event.preventDefault(); onCancel(); }}>
+    <dialog
+      ref={dialogRef}
+      className="exit-confirmation"
+      aria-labelledby="exit-confirmation-title"
+      aria-describedby="exit-confirmation-description"
+      onCancel={(event) => {
+        event.preventDefault();
+        onCancel();
+      }}
+      onClick={(event) => {
+        const dialog = dialogRef.current;
+        if (!dialog || event.target !== dialog) return;
+        const rect = dialog.getBoundingClientRect();
+        const outside =
+          event.clientX < rect.left ||
+          event.clientX > rect.right ||
+          event.clientY < rect.top ||
+          event.clientY > rect.bottom;
+        if (outside) onCancel();
+      }}
+    >
       <h3 id="exit-confirmation-title">退出当前连接？</h3>
       <p id="exit-confirmation-description">退出后返回配对页，电脑端的任务会继续运行。</p>
       <div className="exit-confirmation-actions">
