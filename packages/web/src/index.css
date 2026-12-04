@@ -3597,3 +3597,18 @@ a {
   opacity: 0.6;
   cursor: not-allowed;
 }
+
+.exit-confirmation {
+  width: min(360px, calc(100vw - 32px));
+  margin: auto;
+  padding: 24px;
+  border: 1px solid var(--text-dim);
+  border-radius: 16px;
+  background: var(--bg-elev);
+  color: var(--text);
+  box-shadow: 0 16px 64px #0006;
+}
+.exit-confirmation::backdrop { background: #0009; }
+.exit-confirmation h3 { margin: 0 0 12px; }
+.exit-confirmation p { color: var(--text-muted); line-height: 1.6; }
+.exit-confirmation-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 20px; }

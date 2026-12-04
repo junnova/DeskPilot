@@ -14,8 +14,10 @@ import {
 import { ChatView } from './components/ChatView';
 import { PairingScreen } from './components/PairingScreen';
 import { SessionList } from './components/SessionList';
+import { ExitConfirmation } from './components/ExitConfirmation';
 import { SettingsModal } from './components/SettingsModal';
 import { fireBrowserNotification } from './lib/notifications';
+import { hasConnectionPage, installExitGuard } from './lib/exitGuard';
 import {
   loadPreferences,
   savePreferences,
@@ -90,6 +92,7 @@ export const App: React.FC = () => {
   const [writerLockedByKey, setWriterLockedByKey] = useState<Record<string, boolean>>({});
   const [forkingKey, setForkingKey] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exitConfirmationOpen, setExitConfirmationOpen] = useState(false);
   const [cloudAsrProvider, setCloudAsrProvider] = useState<string>('none');
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [prefs, setPrefs] = useState<UserPreferences>(() => loadPreferences());
@@ -537,6 +540,33 @@ export const App: React.FC = () => {
     );
   }, [sessions, activeSessionKey]);
 
+  const navigationRef = useRef({
+    hasConnection: false, inChat: false, settingsOpen: false, confirmationOpen: false,
+  });
+  const showingApp = hasConnectionPage(Boolean(activeHost), phase);
+  navigationRef.current = {
+    hasConnection: showingApp,
+    inChat: showingApp && Boolean(activeSession),
+    settingsOpen: showingApp && settingsOpen,
+    confirmationOpen: showingApp && exitConfirmationOpen,
+  };
+  const navigationGuard = useRef<ReturnType<typeof installExitGuard> | null>(null);
+  useEffect(() => {
+    const guard = installExitGuard(window, () => navigationRef.current, (action) => {
+      if (action === 'cancel-confirmation') setExitConfirmationOpen(false);
+      else if (action === 'close-settings') setSettingsOpen(false);
+      else if (action === 'show-list') {
+        unsubscribeKey(activeKeyRef.current);
+        setActiveSessionKey(null);
+      } else setExitConfirmationOpen(true);
+    });
+    navigationGuard.current = guard;
+    return () => { guard.dispose(); navigationGuard.current = null; };
+  }, [unsubscribeKey]);
+  useEffect(() => {
+    navigationGuard.current?.sync();
+  }, [showingApp, phase, activeSession, settingsOpen, exitConfirmationOpen]);
+
   const handleManualConnect = (baseUrl: string, token: string, name?: string) => {
     const normalized = normalizeBaseUrl(baseUrl);
     const host: SavedHost = {
@@ -553,7 +583,8 @@ export const App: React.FC = () => {
     setActiveHost(host);
   };
 
-  const handleDisconnect = () => {
+  const returnToPairing = () => {
+    setExitConfirmationOpen(false);
     clientRef.current?.dispose();
     setSettingsOpen(false);
     setActiveSessionKey(null);
@@ -848,6 +879,13 @@ export const App: React.FC = () => {
         </main>
       )}
 
+      {exitConfirmationOpen && (
+        <ExitConfirmation
+          onCancel={() => setExitConfirmationOpen(false)}
+          onConfirm={returnToPairing}
+        />
+      )}
+
       {settingsOpen && (
         <SettingsModal
           activeHost={activeHost}
@@ -869,9 +907,9 @@ export const App: React.FC = () => {
             setSessions([]);
             setActiveHost(host);
           }}
-          onAddNewHost={handleDisconnect}
+          onAddNewHost={returnToPairing}
           onClose={() => setSettingsOpen(false)}
-          onDisconnect={handleDisconnect}
+          onDisconnect={() => setExitConfirmationOpen(true)}
         />
       )}
     </div>
