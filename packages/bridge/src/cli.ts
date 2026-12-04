@@ -13,7 +13,12 @@ import type { AgentAdapter } from './adapters/types.js';
 import { loadOrCreateConfig, resolveNetworkTarget } from './config.js';
 import { SessionHub } from './hub.js';
 import { startBridgeServer } from './server.js';
-import { startTunnel, type TunnelHandle, type TunnelProvider } from './tunnel.js';
+import {
+  startTunnel,
+  TunnelStartError,
+  type TunnelHandle,
+  type TunnelProvider,
+} from './tunnel.js';
 import { runSetupTunnelCommand } from './tunnelSetup.js';
 
 interface CliArgs {
@@ -231,8 +236,30 @@ async function main(): Promise<void> {
         ? `[>] 正在建立公网 HTTPS 加密隧道 (${cli.tunnel})...`
         : `🌐 正在建立公网 HTTPS 加密隧道 (${cli.tunnel})...`,
     );
-    tunnel = await startTunnel(cli.tunnel, config.port);
-    server.setPublicBaseUrl(tunnel.publicUrl, `tunnel:${tunnel.provider}`);
+    try {
+      tunnel = await startTunnel(cli.tunnel, config.port);
+      server.setPublicBaseUrl(tunnel.publicUrl, `tunnel:${tunnel.provider}`);
+    } catch (err) {
+      const prefix = legacyConsole ? '[!]' : '❌';
+      const tipPrefix = legacyConsole ? '[*]' : '💡';
+      if (err instanceof TunnelStartError) {
+        console.error(`\n${prefix} 公网隧道启动失败：${err.message}\n`);
+        if (err.suggestions.length > 0) {
+          console.error(`${tipPrefix} 建议尝试以下方案：`);
+          err.suggestions.forEach((s, idx) => {
+            console.error(`  ${idx + 1}. ${s}`);
+          });
+          console.error('');
+        }
+      } else {
+        console.error(
+          `\n${prefix} 公网隧道启动失败：${err instanceof Error ? err.message : String(err)}\n`,
+        );
+      }
+      await server.close().catch(() => {});
+      await hub.stop().catch(() => {});
+      process.exit(1);
+    }
   }
 
   const modeDisplay = tunnel

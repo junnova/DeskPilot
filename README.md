@@ -122,7 +122,7 @@ deskpilot --demo
   ```bash
   deskpilot --tunnel
   ```
-  未绑定自有域名时自动优先使用基于系统内置 `ssh` 的 **Pinggy** 或 **Cloudflare Quick Tunnel**（`https://*.trycloudflare.com`），手机无需装任何 App，扫码即可通过 HTTPS 加密连接。
+  未绑定自有域名时，若本机已安装 `cloudflared` 会自动优先使用 **Cloudflare Quick Tunnel**（`https://*.trycloudflare.com`，无时长限制、办公网更稳定）；未安装或不可达时自动回退到零安装、基于系统内置 `ssh` 的 **Pinggy**，手机无需装任何 App，扫码即可通过 HTTPS 加密连接。
 - **方案三：Tailscale 私有内网（固定地址，点对点加密）**
   1. 在电脑和手机上安装并登录同一个 [Tailscale](https://tailscale.com/) 账号。
   2. 电脑上运行 `deskpilot --tailscale`，手机扫码一次即可长期复用。

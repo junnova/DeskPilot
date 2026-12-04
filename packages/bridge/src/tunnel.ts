@@ -164,24 +164,124 @@ async function verifyTunnelReachable(
   return false;
 }
 
+export interface TunnelAttemptFailure {
+  provider: ResolvedTunnelProvider;
+  reason: string;
+}
+
+export class TunnelStartError extends Error {
+  readonly requested: TunnelProvider;
+  readonly attempts: TunnelAttemptFailure[];
+  readonly suggestions: string[];
+
+  constructor(
+    message: string,
+    options: {
+      requested: TunnelProvider;
+      attempts: TunnelAttemptFailure[];
+      suggestions: string[];
+    },
+  ) {
+    super(message);
+    this.name = 'TunnelStartError';
+    this.requested = options.requested;
+    this.attempts = options.attempts;
+    this.suggestions = options.suggestions;
+  }
+}
+
+export function resolveAutoTunnelOrder(available: {
+  named: boolean;
+  cloudflare: boolean;
+  pinggy: boolean;
+  ngrok: boolean;
+}): ResolvedTunnelProvider[] {
+  const order: ResolvedTunnelProvider[] = [];
+  if (available.named && available.cloudflare) order.push('named');
+  if (available.cloudflare) order.push('cloudflare');
+  if (available.pinggy) order.push('pinggy');
+  if (available.ngrok) order.push('ngrok');
+  return order;
+}
+
+export function formatTunnelFailureAdvice(options: {
+  requested: TunnelProvider;
+  attempts: TunnelAttemptFailure[];
+  hasCloudflared: boolean;
+  platform?: NodeJS.Platform;
+}): string[] {
+  const platform = options.platform ?? process.platform;
+  const suggestions: string[] = [];
+  const pinggyFailure = options.attempts.find((a) => a.provider === 'pinggy');
+  const cloudflareFailure = options.attempts.find(
+    (a) => a.provider === 'cloudflare' || a.provider === 'named',
+  );
+
+  const cloudflaredInstallHint =
+    platform === 'win32'
+      ? 'winget install Cloudflare.cloudflared（安装后重开终端，再运行 deskpilot --tunnel）'
+      : platform === 'darwin'
+        ? 'brew install cloudflared（安装后再运行 deskpilot --tunnel）'
+        : '参考 https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/ 安装 cloudflared';
+
+  if (pinggyFailure) {
+    if (/kex_exchange_identification|connection closed|timed out|refused/i.test(pinggyFailure.reason)) {
+      suggestions.push(
+        'Pinggy 走 443 端口 SSH，容易被公司防火墙拦截或受同出口 IP 免费并发限流影响。',
+      );
+    }
+  }
+
+  if (!options.hasCloudflared) {
+    suggestions.push(
+      `推荐安装 Cloudflare Tunnel（走 HTTPS/HTTP2、无 60 分钟限时、办公网更稳定）：${cloudflaredInstallHint}`,
+    );
+  } else if (cloudflareFailure) {
+    suggestions.push(
+      'Cloudflare 隧道暂不可达：请检查当前网络/代理是否可访问 Cloudflare，或运行 deskpilot --tunnel pinggy / 配置固定域名（deskpilot setup-tunnel）。',
+    );
+  } else if (options.requested === 'pinggy') {
+    suggestions.push('本机已安装 cloudflared，建议改用更稳定的 Cloudflare 隧道：deskpilot --tunnel cloudflare');
+  }
+
+  suggestions.push(
+    '如果手机与电脑在同一 Wi-Fi / 局域网，可直接运行 deskpilot（不加 --tunnel）免公网隧道直连；或使用 deskpilot --tailscale。',
+  );
+
+  return suggestions;
+}
+
 export async function startTunnel(
   requested: TunnelProvider,
   port: number,
   timeoutMs = 20_000,
 ): Promise<TunnelHandle> {
+  const hasCloudflared = Boolean(resolveCloudflaredBinary());
+
   if (requested === 'auto') {
-    const order: ResolvedTunnelProvider[] = [];
-    if (loadNamedTunnelConfig() && resolveCloudflaredBinary()) order.push('named');
-    if (resolveCliBinary('ssh')) order.push('pinggy');
-    if (resolveCloudflaredBinary()) order.push('cloudflare');
-    if (resolveCliBinary('ngrok')) order.push('ngrok');
+    const order = resolveAutoTunnelOrder({
+      named: Boolean(loadNamedTunnelConfig()),
+      cloudflare: hasCloudflared,
+      pinggy: Boolean(resolveCliBinary('ssh')),
+      ngrok: Boolean(resolveCliBinary('ngrok')),
+    });
 
     if (order.length === 0) {
-      throw new Error('未检测到可用的隧道工具（cloudflared / ssh / ngrok）');
+      throw new TunnelStartError('未检测到可用的隧道工具（cloudflared / ssh / ngrok）', {
+        requested,
+        attempts: [],
+        suggestions: formatTunnelFailureAdvice({
+          requested,
+          attempts: [],
+          hasCloudflared,
+        }),
+      });
     }
 
-    let lastErr: unknown;
-    for (const candidate of order) {
+    const attempts: TunnelAttemptFailure[] = [];
+    for (let i = 0; i < order.length; i += 1) {
+      const candidate = order[i];
+      const hasNext = i < order.length - 1;
       try {
         const handle = await launchSingleTunnel(candidate, port, timeoutMs);
         const reachable = await verifyTunnelReachable(candidate, handle.publicUrl, 12_000);
@@ -189,21 +289,51 @@ export async function startTunnel(
           return handle;
         }
         await handle.close();
-        const err = new Error(`${candidate} 隧道域名 (${handle.publicUrl}) 无法解析或不可达`);
-        lastErr = err;
-        console.warn(`[deskpilot] ${err.message}，尝试下一个隧道通道...`);
-      } catch (err) {
-        lastErr = err;
+        const reason = `${candidate} 隧道域名 (${handle.publicUrl}) 无法解析或不可达`;
+        attempts.push({ provider: candidate, reason });
         console.warn(
-          `[deskpilot] ${candidate} 隧道启动失败 (${err instanceof Error ? err.message : String(err)})，尝试下一个隧道通道...`,
+          `[deskpilot] ${reason}${hasNext ? '，尝试下一个隧道通道...' : ''}`,
+        );
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        attempts.push({ provider: candidate, reason });
+        console.warn(
+          `[deskpilot] ${candidate} 隧道启动失败 (${reason})${hasNext ? '，尝试下一个隧道通道...' : ''}`,
         );
       }
     }
 
-    throw lastErr instanceof Error ? lastErr : new Error('所有公网隧道均启动失败');
+    const summary =
+      attempts.length > 0
+        ? attempts.map((a) => `${a.provider}: ${a.reason}`).join('；')
+        : '所有公网隧道均启动失败';
+    throw new TunnelStartError(summary, {
+      requested,
+      attempts,
+      suggestions: formatTunnelFailureAdvice({
+        requested,
+        attempts,
+        hasCloudflared,
+      }),
+    });
   }
 
-  const handle = await launchSingleTunnel(requested, port, timeoutMs);
+  let handle: TunnelHandle;
+  try {
+    handle = await launchSingleTunnel(requested, port, timeoutMs);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    const attempts: TunnelAttemptFailure[] = [{ provider: requested, reason }];
+    throw new TunnelStartError(reason, {
+      requested,
+      attempts,
+      suggestions: formatTunnelFailureAdvice({
+        requested,
+        attempts,
+        hasCloudflared,
+      }),
+    });
+  }
   const reachable = await verifyTunnelReachable(requested, handle.publicUrl, 15_000);
   if (!reachable) {
     console.warn(
@@ -241,6 +371,7 @@ async function launchSingleTunnel(
     }
     const nullDev = process.platform === 'win32' ? 'NUL' : '/dev/null';
     args = [
+      '-T',
       '-p',
       '443',
       '-o',

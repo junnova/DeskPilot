@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { extractTunnelUrl } from '../tunnel.js';
+import {
+  extractTunnelUrl,
+  formatTunnelFailureAdvice,
+  resolveAutoTunnelOrder,
+} from '../tunnel.js';
 import {
   isValidTunnelHostname,
   normalizeTunnelHostname,
@@ -65,5 +69,47 @@ describe('setup-tunnel helpers', () => {
       clear: false,
       help: false,
     });
+  });
+});
+
+describe('tunnel auto order and failure advice', () => {
+  it('prefers named then cloudflare over pinggy when cloudflared is installed', () => {
+    expect(
+      resolveAutoTunnelOrder({ named: true, cloudflare: true, pinggy: true, ngrok: true }),
+    ).toEqual(['named', 'cloudflare', 'pinggy', 'ngrok']);
+    expect(
+      resolveAutoTunnelOrder({ named: false, cloudflare: true, pinggy: true, ngrok: false }),
+    ).toEqual(['cloudflare', 'pinggy']);
+    expect(
+      resolveAutoTunnelOrder({ named: false, cloudflare: false, pinggy: true, ngrok: false }),
+    ).toEqual(['pinggy']);
+  });
+
+  it('suggests installing cloudflared and explains SSH block when pinggy fails without cloudflared', () => {
+    const tips = formatTunnelFailureAdvice({
+      requested: 'auto',
+      attempts: [
+        {
+          provider: 'pinggy',
+          reason: 'pinggy 隧道进程提前退出 (code=255): kex_exchange_identification: Connection closed by remote host',
+        },
+      ],
+      hasCloudflared: false,
+      platform: 'win32',
+    });
+    expect(tips.some((t) => t.includes('443 端口 SSH'))).toBe(true);
+    expect(tips.some((t) => t.includes('winget install Cloudflare.cloudflared'))).toBe(true);
+    expect(tips.some((t) => t.includes('不加 --tunnel'))).toBe(true);
+  });
+
+  it('suggests checking network or pinggy fallback when cloudflare fails', () => {
+    const tips = formatTunnelFailureAdvice({
+      requested: 'auto',
+      attempts: [{ provider: 'cloudflare', reason: 'cloudflare 隧道域名不可达' }],
+      hasCloudflared: true,
+      platform: 'darwin',
+    });
+    expect(tips.some((t) => t.includes('Cloudflare 隧道暂不可达'))).toBe(true);
+    expect(tips.some((t) => t.includes('brew install cloudflared'))).toBe(false);
   });
 });
