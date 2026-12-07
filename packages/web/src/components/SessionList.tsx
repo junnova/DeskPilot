@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -48,6 +48,8 @@ interface SessionListProps {
     reasoningEffort?: string,
   ) => void;
   onOpenSettings: () => void;
+  onOverlayOpenChange?: (open: boolean) => void;
+  closeOverlayRef?: React.MutableRefObject<(() => void) | null>;
 }
 
 interface ProjectGroup {
@@ -229,6 +231,8 @@ export const SessionList: React.FC<SessionListProps> = ({
   onRefresh,
   onCreateSession,
   onOpenSettings,
+  onOverlayOpenChange,
+  closeOverlayRef,
 }) => {
   const [filterProvider, setFilterProvider] = useState<ProviderId | 'all'>('all');
   const [search, setSearch] = useState('');
@@ -393,6 +397,27 @@ export const SessionList: React.FC<SessionListProps> = ({
       requestAnimationFrame(() => searchInputRef.current?.focus());
     }
   }, [searchOpen]);
+
+  useLayoutEffect(() => {
+    onOverlayOpenChange?.(creating || drawerOpen || searchOpen);
+  }, [creating, drawerOpen, searchOpen, onOverlayOpenChange]);
+
+  useEffect(() => {
+    if (!closeOverlayRef) return;
+    closeOverlayRef.current = () => {
+      if (creating) {
+        setCreating(false);
+      } else if (drawerOpen) {
+        setDrawerOpen(false);
+      } else if (searchOpen) {
+        setSearch('');
+        setSearchOpen(false);
+      }
+    };
+    return () => {
+      closeOverlayRef.current = null;
+    };
+  }, [closeOverlayRef, creating, drawerOpen, searchOpen]);
 
   const openCreateModal = (
     presetCwd?: string,

@@ -1,11 +1,14 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
+
+export type ExitConfirmationMode = 'exit-app' | 'disconnect';
 
 export const ExitConfirmation: React.FC<{
+  mode?: ExitConfirmationMode;
   onCancel: () => void;
   onConfirm: () => void;
-}> = ({ onCancel, onConfirm }) => {
+}> = ({ mode = 'exit-app', onCancel, onConfirm }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = dialogRef.current;
     const previousFocus = document.activeElement;
     if (dialog && !dialog.open) {
@@ -40,11 +43,19 @@ export const ExitConfirmation: React.FC<{
         if (outside) onCancel();
       }}
     >
-      <h3 id="exit-confirmation-title">退出当前连接？</h3>
-      <p id="exit-confirmation-description">退出后返回配对页，电脑端的任务会继续运行。</p>
+      <h3 id="exit-confirmation-title">
+        {mode === 'disconnect' ? '退出当前连接？' : '退出 DeskPilot？'}
+      </h3>
+      <p id="exit-confirmation-description">
+        {mode === 'disconnect'
+          ? '退出后返回配对页，电脑端的任务会继续运行。'
+          : '退出后电脑端的任务会继续运行，下次打开仍会自动连接。'}
+      </p>
       <div className="exit-confirmation-actions">
         <button type="button" className="btn-secondary" autoFocus onClick={onCancel}>取消</button>
-        <button type="button" className="btn-decline" onClick={onConfirm}>确认退出</button>
+        <button type="button" className="btn-decline" onClick={onConfirm}>
+          {mode === 'disconnect' ? '确认断开' : '确认退出'}
+        </button>
       </div>
     </dialog>
   );

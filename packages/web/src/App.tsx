@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Bell, Terminal, X } from 'lucide-react';
 import {
   makeSessionKey,
@@ -14,7 +14,7 @@ import {
 import { ChatView } from './components/ChatView';
 import { PairingScreen } from './components/PairingScreen';
 import { SessionList } from './components/SessionList';
-import { ExitConfirmation } from './components/ExitConfirmation';
+import { ExitConfirmation, type ExitConfirmationMode } from './components/ExitConfirmation';
 import { SettingsModal } from './components/SettingsModal';
 import { fireBrowserNotification } from './lib/notifications';
 import { hasConnectionPage, installExitGuard } from './lib/exitGuard';
@@ -92,7 +92,12 @@ export const App: React.FC = () => {
   const [writerLockedByKey, setWriterLockedByKey] = useState<Record<string, boolean>>({});
   const [forkingKey, setForkingKey] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [exitConfirmationOpen, setExitConfirmationOpen] = useState(false);
+  const [exitConfirmationMode, setExitConfirmationMode] = useState<ExitConfirmationMode | null>(
+    null,
+  );
+  const exitConfirmationOpen = exitConfirmationMode !== null;
+  const [listOverlayOpen, setListOverlayOpen] = useState(false);
+  const closeListOverlayRef = useRef<(() => void) | null>(null);
   const [cloudAsrProvider, setCloudAsrProvider] = useState<string>('none');
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [prefs, setPrefs] = useState<UserPreferences>(() => loadPreferences());
@@ -541,31 +546,57 @@ export const App: React.FC = () => {
   }, [sessions, activeSessionKey]);
 
   const navigationRef = useRef({
-    hasConnection: false, inChat: false, settingsOpen: false, confirmationOpen: false,
+    hasConnection: false,
+    inChat: false,
+    listOverlayOpen: false,
+    settingsOpen: false,
+    confirmationOpen: false,
   });
   const showingApp = hasConnectionPage(Boolean(activeHost), phase);
   navigationRef.current = {
     hasConnection: showingApp,
     inChat: showingApp && Boolean(activeSession),
+    listOverlayOpen: showingApp && listOverlayOpen,
     settingsOpen: showingApp && settingsOpen,
     confirmationOpen: showingApp && exitConfirmationOpen,
   };
-  const navigationGuard = useRef<ReturnType<typeof installExitGuard> | null>(null);
   useEffect(() => {
+    if (!showingApp) {
+      setExitConfirmationMode(null);
+      setSettingsOpen(false);
+      setListOverlayOpen(false);
+    }
+  }, [showingApp]);
+  const navigationGuard = useRef<ReturnType<typeof installExitGuard> | null>(null);
+  useLayoutEffect(() => {
     const guard = installExitGuard(window, () => navigationRef.current, (action) => {
-      if (action === 'cancel-confirmation') setExitConfirmationOpen(false);
-      else if (action === 'close-settings') setSettingsOpen(false);
-      else if (action === 'show-list') {
+      if (action === 'cancel-confirmation') {
+        navigationRef.current = { ...navigationRef.current, confirmationOpen: false };
+        setExitConfirmationMode(null);
+      } else if (action === 'close-settings') {
+        navigationRef.current = { ...navigationRef.current, settingsOpen: false };
+        setSettingsOpen(false);
+      } else if (action === 'close-list-overlay') {
+        navigationRef.current = { ...navigationRef.current, listOverlayOpen: false };
+        closeListOverlayRef.current?.();
+      } else if (action === 'show-list') {
+        navigationRef.current = { ...navigationRef.current, inChat: false };
         unsubscribeKey(activeKeyRef.current);
         setActiveSessionKey(null);
-      } else setExitConfirmationOpen(true);
+      } else {
+        navigationRef.current = { ...navigationRef.current, confirmationOpen: true };
+        setExitConfirmationMode('exit-app');
+      }
     });
     navigationGuard.current = guard;
-    return () => { guard.dispose(); navigationGuard.current = null; };
+    return () => {
+      guard.dispose();
+      navigationGuard.current = null;
+    };
   }, [unsubscribeKey]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     navigationGuard.current?.sync();
-  }, [showingApp, phase, activeSession, settingsOpen, exitConfirmationOpen]);
+  }, [showingApp, phase, activeSession, listOverlayOpen, settingsOpen, exitConfirmationOpen]);
 
   const handleManualConnect = (baseUrl: string, token: string, name?: string) => {
     const normalized = normalizeBaseUrl(baseUrl);
@@ -584,12 +615,24 @@ export const App: React.FC = () => {
   };
 
   const returnToPairing = () => {
-    setExitConfirmationOpen(false);
+    setExitConfirmationMode(null);
     clientRef.current?.dispose();
     setSettingsOpen(false);
     setActiveSessionKey(null);
     setSessions([]);
     setActiveHost(null);
+  };
+
+  const confirmLeaveApp = () => {
+    setExitConfirmationMode(null);
+    navigationRef.current = { ...navigationRef.current, confirmationOpen: false };
+    navigationGuard.current?.exitApp(() => {
+      showToast({
+        title: '可退出页面',
+        body: '当前为独立标签页，再按一次返回或关闭标签页即可退出。',
+        kind: 'info',
+      });
+    });
   };
 
   const handleCreateSession = (
@@ -826,6 +869,8 @@ export const App: React.FC = () => {
         onRefresh={() => requestRefreshSessions(false)}
         onCreateSession={handleCreateSession}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOverlayOpenChange={setListOverlayOpen}
+        closeOverlayRef={closeListOverlayRef}
       />
 
       {activeSession ? (
@@ -879,10 +924,11 @@ export const App: React.FC = () => {
         </main>
       )}
 
-      {exitConfirmationOpen && (
+      {exitConfirmationMode && (
         <ExitConfirmation
-          onCancel={() => setExitConfirmationOpen(false)}
-          onConfirm={returnToPairing}
+          mode={exitConfirmationMode}
+          onCancel={() => setExitConfirmationMode(null)}
+          onConfirm={exitConfirmationMode === 'disconnect' ? returnToPairing : confirmLeaveApp}
         />
       )}
 
@@ -909,7 +955,7 @@ export const App: React.FC = () => {
           }}
           onAddNewHost={returnToPairing}
           onClose={() => setSettingsOpen(false)}
-          onDisconnect={() => setExitConfirmationOpen(true)}
+          onDisconnect={() => setExitConfirmationMode('disconnect')}
         />
       )}
     </div>
