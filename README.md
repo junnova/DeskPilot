@@ -1,6 +1,11 @@
 # DeskPilot
 
-> **用手机随时随地操控电脑及 SSH 主机上的 AI Coding Agent（Antigravity / Codex / Claude Code）**  
+[![npm version](https://img.shields.io/npm/v/deskpilot-cli?color=0ea5e9&label=npm)](https://www.npmjs.com/package/deskpilot-cli)
+[![npm downloads](https://img.shields.io/npm/dm/deskpilot-cli?color=10b981&label=downloads)](https://www.npmjs.com/package/deskpilot-cli)
+[![license](https://img.shields.io/github/license/junnova/DeskPilot?color=6366f1)](https://github.com/junnova/DeskPilot/blob/main/LICENSE)
+[![node](https://img.shields.io/badge/node-%3E%3D20.10-339933)](#1-前置准备)
+
+> **离开电脑也能随时操控 AI 写代码：用手机远程管理本机及 SSH 主机上的 Antigravity / Codex / Claude Code**  
 > 纯本地自托管 · 复用本机订阅账号（无需 API Key）· 手机免装 App 扫码直连
 
 <p align="center">
@@ -8,6 +13,11 @@
   <br />
   <sub>左侧导航与多 Agent 聚合 · 文件 Diff 审批 · 流式对话 · 会中切模型/推理等级 · 只读 Git 改动 · 快捷指令</sub>
 </p>
+
+> ⚡ **30 秒免配置试玩**：无需安装或登录任何 Agent，终端运行一行命令即可在手机上体验完整交互界面：
+> ```bash
+> npx deskpilot-cli --demo
+> ```
 
 ## 核心亮点
 
@@ -17,6 +27,16 @@
 - **图文、文件与快捷输入**：支持手机发图/发文件（不污染 `git status`）、Markdown/日志只读预览、按会话草稿隔离、⚡ 快捷 Prompt 胶囊与系统/云端语音输入。
 - **离屏推送直达**：支持 **Bark / ntfy / 飞书 / Telegram / Webhook** 推送，附带 15 分钟单次有效跳转票据，飞书内置浏览器也能免输令牌一键直达会话。
 - **7×24 稳健运行**：任务生命周期归电脑（锁屏不断）；公网隧道支持断线自动重连，并提供 `deskpilot daemon` 后台静默与开机自启。
+
+## 为什么选 DeskPilot？
+
+| 维度 | DeskPilot | 手机 SSH 终端（如 Termius） | 单一 Agent 官方远程方案 |
+| :--- | :--- | :--- | :--- |
+| **多 Agent & 多机聚合** | ✅ Antigravity + Codex + Claude Code + SSH 远端一屏管理 | ⚠️ 需手敲命令切 tmux / 会话 | ❌ 仅限单一生态 |
+| **订阅复用（零 API Key）** | ✅ 直接复用本机已登录订阅账号 | ✅ 复用本机登录态 | ✅ 复用对应订阅 |
+| **手机小屏与 Diff 审批** | ✅ 移动端 PWA、红绿 Diff 卡片、只读 Git 改动抽屉 | ❌ 小屏敲命令、纯文本 Diff 难阅读 | ⚠️ 体验随客户端而异 |
+| **离屏提醒直达** | ✅ 飞书 / Bark / ntfy / Telegram，点开免输 Token 直达 | ❌ 锁屏易断线、无审批推送 | ⚠️ 推送渠道受限 |
+| **隐私与可控性** | ✅ 纯本地自托管、MIT 开源、无中心中转服务器 | ✅ 直连主机 | ❌ 依赖官方云端中转 |
 
 ---
 
@@ -32,8 +52,6 @@
 | **Antigravity (`agy`)** | 参考 [官方文档](https://antigravity.google/docs/cli/reference) 安装并登录，`agy --version` | 桌面端可看历史；手机发消息需安装 `agy` CLI |
 | **Codex (`codex`)** | `npm install -g @openai/codex` 并运行 `codex` 登录 | 双向同步线程，支持命令/文件 Diff 审批 |
 | **Claude Code (`claude`)** | `npm install -g @anthropic-ai/claude-code` 并运行 `claude` 登录 | 双向同步会话，支持权限模式切换 |
-
-> 💡 想零配置先体验界面？直接运行 `npx deskpilot-cli --demo` 启动内置演示沙箱。
 
 ### 2. 安装并启动
 
@@ -124,3 +142,12 @@ deskpilot/
 ```
 
 </details>
+
+---
+
+## 反馈与交流
+
+如果 DeskPilot 帮你省下了守在电脑前等 Agent 跑完的时间，欢迎点一个 ⭐ Star 支持！  
+遇到兼容问题、有新 Agent 适配想法或功能建议，欢迎直接提交 [Issue](https://github.com/junnova/DeskPilot/issues) 或发起 [Discussions](https://github.com/junnova/DeskPilot/discussions)。
+
+MIT © [junnova](https://github.com/junnova)
