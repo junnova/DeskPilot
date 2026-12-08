@@ -3,6 +3,7 @@ import { Bell, Terminal, X } from 'lucide-react';
 import {
   makeSessionKey,
   type ChatMessage,
+  type ClaudePermissionMode,
   type InteractionReply,
   type InteractionRequest,
   type MessageAttachment,
@@ -16,6 +17,7 @@ import { PairingScreen } from './components/PairingScreen';
 import { SessionList } from './components/SessionList';
 import { ExitConfirmation, type ExitConfirmationMode } from './components/ExitConfirmation';
 import { SettingsModal } from './components/SettingsModal';
+import { establishAuthCookie, markSameOriginCookieReady } from './lib/media';
 import { fireBrowserNotification } from './lib/notifications';
 import { hasConnectionPage, installExitGuard } from './lib/exitGuard';
 import {
@@ -45,10 +47,24 @@ interface ToastBanner {
 }
 
 export const App: React.FC = () => {
+  const pendingDeepLinkSessionRef = useRef<string | null>(null);
+  const initialJumpTicketRef = useRef<string | null>(null);
   const [savedHosts, setSavedHosts] = useState<SavedHost[]>(() => loadSavedHosts());
   const [activeHost, setActiveHost] = useState<SavedHost | null>(() => {
-    // 1. Check URL query ?token=... (QR code one-scan auto-pairing)
     const params = new URLSearchParams(window.location.search);
+    const deepSession = params.get('session')?.trim();
+    if (deepSession) {
+      pendingDeepLinkSessionRef.current = deepSession;
+      params.delete('session');
+    }
+
+    const jumpTicket = params.get('ticket')?.trim();
+    if (jumpTicket) {
+      initialJumpTicketRef.current = jumpTicket;
+      params.delete('ticket');
+    }
+
+    // 1. Check URL query ?token=... (QR code one-scan auto-pairing)
     const qrToken = params.get('token')?.trim();
     if (qrToken) {
       const qrBaseUrl = normalizeBaseUrl(params.get('url') || window.location.origin);
@@ -61,7 +77,7 @@ export const App: React.FC = () => {
       };
       const updated = saveHostProfile(profile);
       setSavedHosts(updated);
-      // Clean sensitive token out of browser address bar
+      // Clean sensitive token & transient deep-link params out of browser address bar
       params.delete('token');
       const nextUrl =
         window.location.pathname + (params.toString() ? `?${params.toString()}` : '');
@@ -69,11 +85,20 @@ export const App: React.FC = () => {
       return profile;
     }
 
-    // 2. Restore previously saved host
+    if (deepSession || jumpTicket) {
+      const nextUrl =
+        window.location.pathname + (params.toString() ? `?${params.toString()}` : '');
+      window.history.replaceState({}, '', nextUrl);
+    }
+
+    // 2. Restore previously saved host (defer if redeeming a jump ticket first without existing host)
     const hosts = loadSavedHosts();
     const activeId = getActiveHostId();
     return hosts.find((h) => h.id === activeId) || hosts[0] || null;
   });
+  const [redeemingTicket, setRedeemingTicket] = useState<boolean>(() =>
+    Boolean(initialJumpTicketRef.current),
+  );
 
   const [phase, setPhase] = useState<ConnectionPhase>('disconnected');
   const [connError, setConnError] = useState<string | undefined>();
@@ -98,6 +123,8 @@ export const App: React.FC = () => {
   const exitConfirmationOpen = exitConfirmationMode !== null;
   const [listOverlayOpen, setListOverlayOpen] = useState(false);
   const closeListOverlayRef = useRef<(() => void) | null>(null);
+  const [chatOverlayOpen, setChatOverlayOpen] = useState(false);
+  const closeChatOverlayRef = useRef<(() => void) | null>(null);
   const [cloudAsrProvider, setCloudAsrProvider] = useState<string>('none');
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [prefs, setPrefs] = useState<UserPreferences>(() => loadPreferences());
@@ -273,7 +300,16 @@ export const App: React.FC = () => {
               });
             }
           }
-          setSessions(Array.from(deduped.values()));
+          const nextSessions = Array.from(deduped.values());
+          setSessions(nextSessions);
+          if (pendingDeepLinkSessionRef.current) {
+            const targetKey = pendingDeepLinkSessionRef.current;
+            const matched = deduped.get(targetKey);
+            if (matched) {
+              pendingDeepLinkSessionRef.current = null;
+              selectSession(matched);
+            }
+          }
           break;
         }
         case 'session.updated': {
@@ -419,12 +455,17 @@ export const App: React.FC = () => {
               sessionId: msg.sessionId,
               kind: msg.kind === 'interaction_required' ? 'warning' : 'info',
             });
-            fireBrowserNotification(msg.title, msg.body, () => {
-              const target = sessions.find(
-                (s) => s.provider === msg.provider && s.id === msg.sessionId,
-              );
-              if (target) selectSession(target);
-            });
+            fireBrowserNotification(
+              msg.title,
+              msg.body,
+              () => {
+                const target = sessionsRef.current.find(
+                  (s) => s.provider === msg.provider && s.id === msg.sessionId,
+                );
+                if (target) selectSession(target);
+              },
+              { sessionKey: key, tag: `${msg.kind}:${key}` },
+            );
           }
           break;
         }
@@ -465,6 +506,66 @@ export const App: React.FC = () => {
 
   messageHandlerRef.current = handleServerMessage;
 
+  // Redeem one-time short-lived jump ticket from push notification links (e.g. Feishu WebView)
+  useEffect(() => {
+    const ticket = initialJumpTicketRef.current;
+    if (!ticket) return;
+    initialJumpTicketRef.current = null;
+    let cancelled = false;
+
+    fetch(`${window.location.origin}/api/auth/redeem-ticket`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket }),
+    })
+      .then(async (res) => {
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          token?: string;
+          hostName?: string;
+          sessionKey?: string;
+          error?: string;
+        };
+        if (!res.ok || !json.token) {
+          throw new Error(json.error || '跳转票据已失效');
+        }
+        return json;
+      })
+      .then((data) => {
+        if (cancelled) return;
+        markSameOriginCookieReady(window.location.origin);
+        if (data.sessionKey) {
+          pendingDeepLinkSessionRef.current = data.sessionKey;
+        }
+        const profile: SavedHost = {
+          id: `host-${Date.now()}`,
+          name: data.hostName || window.location.hostname || 'DeskPilot Host',
+          baseUrl: normalizeBaseUrl(window.location.origin),
+          token: data.token!,
+          lastConnectedAt: Date.now(),
+        };
+        const updated = saveHostProfile(profile);
+        setSavedHosts(updated);
+        setConnError(undefined);
+        setActiveHost(profile);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        // If this browser already had a valid saved host, keep it quietly; otherwise show reason
+        if (!activeHost) {
+          setConnError(err instanceof Error ? err.message : '跳转票据已失效，请重新扫码');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRedeemingTicket(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Manage WebSocket connection lifecycle
   useEffect(() => {
     if (!activeHost) {
@@ -473,6 +574,8 @@ export const App: React.FC = () => {
       setPhase('disconnected');
       return;
     }
+
+    void establishAuthCookie(activeHost.baseUrl, activeHost.token);
 
     const client = new DeskPilotWsClient(activeHost.baseUrl, activeHost.token, {
       onPhaseChange: (nextPhase, err) => {
@@ -538,6 +641,26 @@ export const App: React.FC = () => {
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [phase, requestRefreshSessions]);
 
+  // Handle Service Worker notification clicks targeting a specific session
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; sessionKey?: string } | null;
+      if (data?.type !== 'deskpilot:open-session' || !data.sessionKey) return;
+      const target = sessionsRef.current.find(
+        (s) => makeSessionKey(s.provider, s.id) === data.sessionKey,
+      );
+      if (target) {
+        selectSession(target);
+      } else {
+        pendingDeepLinkSessionRef.current = data.sessionKey;
+        requestRefreshSessions(true);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, [selectSession, requestRefreshSessions]);
+
   const activeSession = useMemo(() => {
     if (!activeSessionKey) return null;
     return (
@@ -549,6 +672,7 @@ export const App: React.FC = () => {
     hasConnection: false,
     inChat: false,
     listOverlayOpen: false,
+    chatOverlayOpen: false,
     settingsOpen: false,
     confirmationOpen: false,
   });
@@ -557,6 +681,7 @@ export const App: React.FC = () => {
     hasConnection: showingApp,
     inChat: showingApp && Boolean(activeSession),
     listOverlayOpen: showingApp && listOverlayOpen,
+    chatOverlayOpen: showingApp && Boolean(activeSession) && chatOverlayOpen,
     settingsOpen: showingApp && settingsOpen,
     confirmationOpen: showingApp && exitConfirmationOpen,
   };
@@ -565,6 +690,7 @@ export const App: React.FC = () => {
       setExitConfirmationMode(null);
       setSettingsOpen(false);
       setListOverlayOpen(false);
+      setChatOverlayOpen(false);
     }
   }, [showingApp]);
   const navigationGuard = useRef<ReturnType<typeof installExitGuard> | null>(null);
@@ -576,11 +702,15 @@ export const App: React.FC = () => {
       } else if (action === 'close-settings') {
         navigationRef.current = { ...navigationRef.current, settingsOpen: false };
         setSettingsOpen(false);
+      } else if (action === 'close-chat-overlay') {
+        navigationRef.current = { ...navigationRef.current, chatOverlayOpen: false };
+        closeChatOverlayRef.current?.();
       } else if (action === 'close-list-overlay') {
         navigationRef.current = { ...navigationRef.current, listOverlayOpen: false };
         closeListOverlayRef.current?.();
       } else if (action === 'show-list') {
-        navigationRef.current = { ...navigationRef.current, inChat: false };
+        navigationRef.current = { ...navigationRef.current, inChat: false, chatOverlayOpen: false };
+        setChatOverlayOpen(false);
         unsubscribeKey(activeKeyRef.current);
         setActiveSessionKey(null);
       } else {
@@ -596,7 +726,15 @@ export const App: React.FC = () => {
   }, [unsubscribeKey]);
   useLayoutEffect(() => {
     navigationGuard.current?.sync();
-  }, [showingApp, phase, activeSession, listOverlayOpen, settingsOpen, exitConfirmationOpen]);
+  }, [
+    showingApp,
+    phase,
+    activeSession,
+    listOverlayOpen,
+    chatOverlayOpen,
+    settingsOpen,
+    exitConfirmationOpen,
+  ]);
 
   const handleManualConnect = (baseUrl: string, token: string, name?: string) => {
     const normalized = normalizeBaseUrl(baseUrl);
@@ -798,6 +936,38 @@ export const App: React.FC = () => {
     });
   };
 
+  const handleUpdateSessionSettings = (settings: {
+    model?: string;
+    reasoningEffort?: string;
+    permissionMode?: ClaudePermissionMode;
+  }) => {
+    if (!activeSession) return;
+    clientRef.current?.send({
+      type: 'session.update',
+      provider: activeSession.provider,
+      sessionId: activeSession.id,
+      ...settings,
+    });
+  };
+
+  if (redeemingTicket && !activeHost) {
+    return (
+      <div className="pairing-page">
+        <div className="pairing-card">
+          <div className="pairing-brand">
+            <div className="brand-logo">
+              <span>&gt;_</span>
+            </div>
+            <div>
+              <h1>DeskPilot</h1>
+              <p>正在验证安全跳转票据并直达会话...</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!activeHost || phase === 'unauthorized') {
     return (
       <PairingScreen
@@ -878,6 +1048,7 @@ export const App: React.FC = () => {
           baseUrl={activeHost.baseUrl}
           token={activeHost.token}
           session={activeSession}
+          providerStatus={providers.find((p) => p.id === activeSession.provider)}
           messages={messagesByKey[activeSessionKey!] || []}
           pendingInteractions={interactionsByKey[activeSessionKey!] || []}
           loadingHistory={loadingHistoryKey === activeSessionKey}
@@ -908,6 +1079,9 @@ export const App: React.FC = () => {
           }
           onCancelTurn={handleCancelTurn}
           onReplyInteraction={handleReplyInteraction}
+          onUpdateSessionSettings={handleUpdateSessionSettings}
+          onOverlayOpenChange={setChatOverlayOpen}
+          closeOverlayRef={closeChatOverlayRef}
         />
       ) : (
         <main className="desktop-placeholder">

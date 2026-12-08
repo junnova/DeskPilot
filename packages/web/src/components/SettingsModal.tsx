@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Bell,
+  BellRing,
   Check,
   ChevronDown,
   ChevronRight,
@@ -13,12 +14,30 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  Send,
   Shield,
   Sliders,
+  Trash2,
   X,
 } from 'lucide-react';
-import type { ProviderStatus } from '@deskpilot/protocol';
-import { canUseBrowserNotifications, requestNotificationPermission } from '../lib/notifications';
+import type {
+  ExternalPushChannel,
+  NotificationPushConfig,
+  ProviderStatus,
+} from '@deskpilot/protocol';
+import {
+  cleanupUploadsCache,
+  fetchUploadsStats,
+  formatFileSize,
+  type UploadsCacheStats,
+} from '../lib/media';
+import {
+  canUseBrowserNotifications,
+  fetchExternalPushConfig,
+  requestNotificationPermission,
+  saveExternalPushConfig,
+  sendTestExternalPush,
+} from '../lib/notifications';
 import type {
   FontScale,
   GroupMode,
@@ -82,6 +101,58 @@ function maskPairUrl(rawUrl: string): string {
   }
 }
 
+const DEFAULT_PUSH_FORM: NotificationPushConfig = {
+  enabled: false,
+  channel: 'none',
+  endpoint: '',
+  authToken: '',
+  chatId: '',
+  onInteractionRequired: true,
+  onTurnCompleted: true,
+  onTurnFailed: true,
+  onlyWhenDisconnected: false,
+};
+
+const PUSH_CHANNEL_META: Record<
+  ExternalPushChannel,
+  { label: string; endpointLabel?: string; placeholder?: string; hint: string }
+> = {
+  none: {
+    label: '关闭',
+    hint: '配置 Bark / ntfy / 飞书 / Telegram / Webhook 后，手机锁屏或关掉浏览器也能收到审批与完成通知',
+  },
+  bark: {
+    label: 'Bark (iOS)',
+    endpointLabel: 'Bark 推送地址',
+    placeholder: 'https://api.day.app/你的设备Key',
+    hint: 'iOS 安装 Bark App 后复制推送 URL 粘贴即可，点击推送直达会话，审批提醒自动走时效性通知',
+  },
+  ntfy: {
+    label: 'ntfy',
+    endpointLabel: 'ntfy 主题地址',
+    placeholder: 'https://ntfy.sh/你的私密主题名',
+    hint: '支持 Android / iOS / 桌面端，请使用不易被猜到的随机主题名，可按需填写访问令牌',
+  },
+  feishu: {
+    label: '飞书机器人',
+    endpointLabel: '自定义机器人 Webhook',
+    placeholder: 'https://open.feishu.cn/open-apis/bot/v2/hook/...',
+    hint: '在飞书群添加自定义机器人，复制 Webhook 地址粘贴即可（消息附带一键打开链接）',
+  },
+  telegram: {
+    label: 'Telegram Bot',
+    endpointLabel: '自定义 API 代理（可选）',
+    placeholder: '留空默认 https://api.telegram.org',
+    hint: '填写 BotFather 颁发的 Bot Token 和目标 Chat ID，推送附带直达会话按钮',
+  },
+  webhook: {
+    label: '通用 Webhook',
+    endpointLabel: 'Webhook URL',
+    placeholder: 'https://your-server.example.com/hook',
+    hint: '将以 POST JSON 发送 { event, kind, title, body, provider, sessionId, url }',
+  },
+};
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   activeHost,
   hostName,
@@ -104,6 +175,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [notifPerm, setNotifPerm] = useState<string>(
     canUseBrowserNotifications() ? Notification.permission : 'unsupported',
   );
+  const [pushExpanded, setPushExpanded] = useState(false);
+  const [pushConfig, setPushConfig] = useState<NotificationPushConfig>(DEFAULT_PUSH_FORM);
+  const [pushSaving, setPushSaving] = useState(false);
+  const [pushTesting, setPushTesting] = useState(false);
+  const [pushFeedback, setPushFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
+    null,
+  );
+  const [uploadsStats, setUploadsStats] = useState<UploadsCacheStats | null>(null);
+  const [cleaningUploads, setCleaningUploads] = useState(false);
+  const [uploadsFeedback, setUploadsFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -115,10 +196,91 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         if (active && data) setPairInfo(data);
       })
       .catch(() => {});
+
+    fetchExternalPushConfig(activeHost.baseUrl, activeHost.token)
+      .then((cfg) => {
+        if (active && cfg) {
+          setPushConfig(cfg);
+          if (cfg.enabled) setPushExpanded(true);
+        }
+      })
+      .catch(() => {});
+
+    fetchUploadsStats(activeHost.baseUrl, activeHost.token)
+      .then((stats) => {
+        if (active && stats) setUploadsStats(stats);
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
     };
   }, [activeHost.baseUrl, activeHost.token]);
+
+  const handleCleanupUploads = async (maxAgeDays: number) => {
+    setCleaningUploads(true);
+    setUploadsFeedback(null);
+    try {
+      const res = await cleanupUploadsCache(activeHost.baseUrl, activeHost.token, maxAgeDays);
+      setUploadsStats((prev) => ({
+        fileCount: res.remainingFiles,
+        totalBytes: res.remainingBytes,
+        retentionDays: prev?.retentionDays ?? 14,
+      }));
+      setUploadsFeedback(
+        res.deletedFiles > 0
+          ? `已清理 ${res.deletedFiles} 个附件，释放 ${formatFileSize(res.freedBytes) || '0 B'}`
+          : '没有需要清理的附件',
+      );
+    } catch (err) {
+      setUploadsFeedback(err instanceof Error ? err.message : '清理失败');
+    } finally {
+      setCleaningUploads(false);
+    }
+  };
+
+  const handleSavePush = async () => {
+    setPushSaving(true);
+    setPushFeedback(null);
+    try {
+      const payload: NotificationPushConfig = {
+        ...pushConfig,
+        enabled: pushConfig.channel !== 'none',
+      };
+      const saved = await saveExternalPushConfig(activeHost.baseUrl, activeHost.token, payload);
+      setPushConfig(saved);
+      setPushFeedback({
+        kind: 'ok',
+        text: saved.enabled ? '离屏推送配置已保存并生效' : '已关闭外部离屏推送',
+      });
+    } catch (err) {
+      setPushFeedback({
+        kind: 'err',
+        text: err instanceof Error ? err.message : '保存失败',
+      });
+    } finally {
+      setPushSaving(false);
+    }
+  };
+
+  const handleTestPush = async () => {
+    setPushTesting(true);
+    setPushFeedback(null);
+    try {
+      await sendTestExternalPush(activeHost.baseUrl, activeHost.token, {
+        ...pushConfig,
+        enabled: true,
+      });
+      setPushFeedback({ kind: 'ok', text: '测试推送已发出，请留意手机通知' });
+    } catch (err) {
+      setPushFeedback({
+        kind: 'err',
+        text: err instanceof Error ? err.message : '测试推送失败',
+      });
+    } finally {
+      setPushTesting(false);
+    }
+  };
 
   const handleEnableNotif = async () => {
     const res = await requestNotificationPermission();
@@ -338,6 +500,197 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </span>
                 )}
               </div>
+
+              <div className="push-accordion">
+                <button
+                  type="button"
+                  className="qr-accordion-head push-accordion-head"
+                  onClick={() => setPushExpanded((v) => !v)}
+                >
+                  <div className="qr-accordion-title">
+                    <BellRing size={15} />
+                    <div>
+                      <strong>离屏推送提醒（锁屏可达）</strong>
+                      <span>
+                        {pushConfig.enabled && pushConfig.channel !== 'none'
+                          ? `已启用：${PUSH_CHANNEL_META[pushConfig.channel].label}`
+                          : 'Bark / ntfy / 飞书 / Telegram / Webhook'}
+                      </span>
+                    </div>
+                  </div>
+                  {pushExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                </button>
+
+                {pushExpanded && (
+                  <div className="push-config-body">
+                    <div className="push-channel-pills" role="radiogroup" aria-label="推送渠道">
+                      {(Object.keys(PUSH_CHANNEL_META) as ExternalPushChannel[]).map((ch) => (
+                        <button
+                          key={ch}
+                          type="button"
+                          role="radio"
+                          aria-checked={pushConfig.channel === ch}
+                          className={`push-channel-pill ${pushConfig.channel === ch ? 'active' : ''}`}
+                          onClick={() => {
+                            setPushFeedback(null);
+                            setPushConfig((prev) => ({
+                              ...prev,
+                              channel: ch,
+                              enabled: ch !== 'none',
+                            }));
+                          }}
+                        >
+                          {PUSH_CHANNEL_META[ch].label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <p className="push-channel-hint">{PUSH_CHANNEL_META[pushConfig.channel].hint}</p>
+
+                    {pushConfig.channel !== 'none' && (
+                      <>
+                        {pushConfig.channel === 'telegram' && (
+                          <div className="push-field-grid">
+                            <label className="push-field">
+                              <span>Bot Token</span>
+                              <input
+                                type="password"
+                                value={pushConfig.authToken || ''}
+                                onChange={(e) =>
+                                  setPushConfig((prev) => ({ ...prev, authToken: e.target.value }))
+                                }
+                                placeholder="123456:ABC-DEF..."
+                                autoComplete="off"
+                              />
+                            </label>
+                            <label className="push-field">
+                              <span>Chat ID</span>
+                              <input
+                                type="text"
+                                value={pushConfig.chatId || ''}
+                                onChange={(e) =>
+                                  setPushConfig((prev) => ({ ...prev, chatId: e.target.value }))
+                                }
+                                placeholder="例如 987654321"
+                              />
+                            </label>
+                          </div>
+                        )}
+
+                        <label className="push-field">
+                          <span>{PUSH_CHANNEL_META[pushConfig.channel].endpointLabel}</span>
+                          <input
+                            type="url"
+                            value={pushConfig.endpoint}
+                            onChange={(e) =>
+                              setPushConfig((prev) => ({ ...prev, endpoint: e.target.value }))
+                            }
+                            placeholder={PUSH_CHANNEL_META[pushConfig.channel].placeholder}
+                          />
+                        </label>
+
+                        {(pushConfig.channel === 'ntfy' || pushConfig.channel === 'webhook') && (
+                          <label className="push-field">
+                            <span>访问令牌 / Authorization（可选）</span>
+                            <input
+                              type="password"
+                              value={pushConfig.authToken || ''}
+                              onChange={(e) =>
+                                setPushConfig((prev) => ({ ...prev, authToken: e.target.value }))
+                              }
+                              placeholder="留空则不带认证头"
+                              autoComplete="off"
+                            />
+                          </label>
+                        )}
+
+                        <div className="push-toggles">
+                          <label className="push-check">
+                            <input
+                              type="checkbox"
+                              checked={pushConfig.onInteractionRequired}
+                              onChange={(e) =>
+                                setPushConfig((prev) => ({
+                                  ...prev,
+                                  onInteractionRequired: e.target.checked,
+                                }))
+                              }
+                            />
+                            <span>等待审批 / 提问时提醒</span>
+                          </label>
+                          <label className="push-check">
+                            <input
+                              type="checkbox"
+                              checked={pushConfig.onTurnCompleted}
+                              onChange={(e) =>
+                                setPushConfig((prev) => ({
+                                  ...prev,
+                                  onTurnCompleted: e.target.checked,
+                                }))
+                              }
+                            />
+                            <span>任务完成时提醒</span>
+                          </label>
+                          <label className="push-check">
+                            <input
+                              type="checkbox"
+                              checked={pushConfig.onTurnFailed}
+                              onChange={(e) =>
+                                setPushConfig((prev) => ({
+                                  ...prev,
+                                  onTurnFailed: e.target.checked,
+                                }))
+                              }
+                            />
+                            <span>任务出错时提醒</span>
+                          </label>
+                          <label className="push-check">
+                            <input
+                              type="checkbox"
+                              checked={pushConfig.onlyWhenDisconnected}
+                              onChange={(e) =>
+                                setPushConfig((prev) => ({
+                                  ...prev,
+                                  onlyWhenDisconnected: e.target.checked,
+                                }))
+                              }
+                            />
+                            <span>仅手机未连接时推送</span>
+                          </label>
+                        </div>
+                      </>
+                    )}
+
+                    {pushFeedback && (
+                      <div className={`push-feedback ${pushFeedback.kind}`}>
+                        {pushFeedback.text}
+                      </div>
+                    )}
+
+                    <div className="push-actions">
+                      <button
+                        type="button"
+                        className="btn-primary small"
+                        onClick={() => void handleSavePush()}
+                        disabled={pushSaving}
+                      >
+                        {pushSaving ? '保存中...' : '保存配置'}
+                      </button>
+                      {pushConfig.channel !== 'none' && (
+                        <button
+                          type="button"
+                          className="btn-secondary small"
+                          onClick={() => void handleTestPush()}
+                          disabled={pushTesting}
+                        >
+                          <Send size={13} />
+                          <span>{pushTesting ? '发送中...' : '测试推送'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -453,6 +806,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <span />
                 </button>
               </div>
+
+              {uploadsStats && (
+                <div className="pref-row">
+                  <div className="pref-copy">
+                    <strong>上传附件缓存</strong>
+                    <span>
+                      {uploadsStats.fileCount > 0
+                        ? `共 ${uploadsStats.fileCount} 个文件 · ${formatFileSize(uploadsStats.totalBytes) || '0 B'}（启动自动清理 ${uploadsStats.retentionDays} 天前文件）`
+                        : `当前无缓存附件（启动自动清理 ${uploadsStats.retentionDays} 天前文件）`}
+                      {uploadsFeedback ? ` · ${uploadsFeedback}` : ''}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-secondary small"
+                    disabled={cleaningUploads || uploadsStats.fileCount === 0}
+                    onClick={() => void handleCleanupUploads(0)}
+                    title="清空 ~/.deskpilot/uploads/ 中的本地上传缓存"
+                  >
+                    <Trash2 size={13} />
+                    <span>{cleaningUploads ? '清理中...' : '清空'}</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 

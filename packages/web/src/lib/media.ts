@@ -14,6 +14,41 @@ const VISION_IMAGE_MIMES = new Set([
 
 const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif|bmp|svg|avif|ico)(\?.*)?$/i;
 const VISION_EXT_REGEX = /\.(png|jpe?g|webp|gif)$/i;
+const TEXT_PREVIEW_EXT_REGEX =
+  /\.(md|markdown|txt|log|json|jsonl|ya?ml|toml|ini|cfg|conf|csv|tsv|xml|html?|css|scss|less|jsx?|mjs|cjs|tsx?|py|rb|go|rs|java|kt|swift|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|ps1|bat|cmd|sql|diff|patch|dockerfile|gitignore)(#.*)?$/i;
+
+const cookieAuthenticatedOrigins = new Set<string>();
+
+export function markSameOriginCookieReady(baseUrl: string): void {
+  try {
+    cookieAuthenticatedOrigins.add(new URL(baseUrl).origin);
+  } catch {
+    // ignore
+  }
+}
+
+export async function establishAuthCookie(baseUrl: string, token: string): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  try {
+    const cleanBase = baseUrl.replace(/\/+$/, '');
+    const targetOrigin = new URL(cleanBase).origin;
+    if (targetOrigin !== window.location.origin) {
+      return false;
+    }
+    const res = await fetch(`${cleanBase}/api/auth/session`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      cookieAuthenticatedOrigins.add(targetOrigin);
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
 
 export function isImageFile(file: File): boolean {
   const mime = (file.type || '').toLowerCase();
@@ -30,6 +65,33 @@ export function isPreviewableImageSource(rawSrc: string): boolean {
     return IMAGE_EXT_REGEX.test(trimmed) || true;
   }
   return IMAGE_EXT_REGEX.test(trimmed);
+}
+
+export function isPreviewableTextFile(rawPath: string): boolean {
+  const clean = (rawPath || '').trim().split('#')[0];
+  if (!clean) return false;
+  const base = clean.split(/[\\/]/).pop()?.toLowerCase() || '';
+  if (
+    base === '.env' ||
+    (base.startsWith('.env.') && !base.endsWith('.example') && !base.endsWith('.sample')) ||
+    base === 'id_rsa' ||
+    base === 'id_ed25519' ||
+    base.endsWith('.pem') ||
+    base.endsWith('.key')
+  ) {
+    return false;
+  }
+  if (
+    base === 'dockerfile' ||
+    base === 'makefile' ||
+    base === 'readme' ||
+    base === 'license' ||
+    base === '.env.example' ||
+    base === '.env.sample'
+  ) {
+    return true;
+  }
+  return TEXT_PREVIEW_EXT_REGEX.test(clean);
 }
 
 export function buildMediaPreviewUrl(
@@ -52,7 +114,20 @@ export function buildMediaPreviewUrl(
 
   const cleanBase = baseUrl.replace(/\/+$/, '');
   const params = new URLSearchParams();
-  params.set('token', token);
+  let omitQueryToken = false;
+  if (typeof window !== 'undefined') {
+    try {
+      const origin = new URL(cleanBase).origin;
+      if (origin === window.location.origin && cookieAuthenticatedOrigins.has(origin)) {
+        omitQueryToken = true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  if (!omitQueryToken) {
+    params.set('token', token);
+  }
   params.set('path', trimmed);
   if (remoteHost) {
     params.set('remoteHost', remoteHost);
@@ -65,6 +140,86 @@ export function formatFileSize(bytes?: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export interface TextFilePreviewResponse {
+  path: string;
+  fileName: string;
+  content: string;
+  size: number;
+  truncated: boolean;
+}
+
+export async function fetchTextFilePreview(options: {
+  baseUrl: string;
+  token: string;
+  rawPath: string;
+  remoteHost?: string;
+}): Promise<TextFilePreviewResponse> {
+  const cleanBase = options.baseUrl.replace(/\/+$/, '');
+  const params = new URLSearchParams();
+  params.set('path', options.rawPath.split('#')[0]);
+  if (options.remoteHost) {
+    params.set('remoteHost', options.remoteHost);
+  }
+  const res = await fetch(`${cleanBase}/api/files/preview?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${options.token}` },
+  });
+  const json = (await res.json()) as TextFilePreviewResponse & { error?: string };
+  if (!res.ok) {
+    throw new Error(json.error || `预览文件失败 (HTTP ${res.status})`);
+  }
+  return json;
+}
+
+export interface UploadsCacheStats {
+  fileCount: number;
+  totalBytes: number;
+  retentionDays: number;
+}
+
+export async function fetchUploadsStats(
+  baseUrl: string,
+  token: string,
+): Promise<UploadsCacheStats | null> {
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const res = await fetch(`${cleanBase}/api/uploads/stats`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as UploadsCacheStats;
+}
+
+export async function cleanupUploadsCache(
+  baseUrl: string,
+  token: string,
+  maxAgeDays: number,
+): Promise<{
+  deletedFiles: number;
+  freedBytes: number;
+  remainingFiles: number;
+  remainingBytes: number;
+}> {
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const res = await fetch(`${cleanBase}/api/uploads/cleanup`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ maxAgeDays }),
+  });
+  const json = (await res.json()) as {
+    deletedFiles: number;
+    freedBytes: number;
+    remainingFiles: number;
+    remainingBytes: number;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(json.error || `清理失败 (HTTP ${res.status})`);
+  }
+  return json;
 }
 
 export interface UploadAttachmentOptions {

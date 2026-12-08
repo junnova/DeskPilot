@@ -5,13 +5,16 @@ import { describe, expect, it } from 'vitest';
 import { parseAntigravityTranscriptContent } from '../adapters/antigravity.js';
 import {
   buildPromptWithAttachments,
+  cleanupExpiredUploads,
   extractDeskPilotAttachmentsFromText,
   getAttachmentUploadDirs,
+  isPreviewableTextPath,
   isVisionImageAttachment,
   MAX_IMAGE_UPLOAD_BYTES,
   MediaError,
   normalizeMediaPath,
   readPreviewMedia,
+  readTextFilePreview,
   sanitizeSessionFolder,
   sanitizeUploadFileName,
   saveUploadedAttachment,
@@ -189,5 +192,41 @@ describe('media upload and preview utilities', () => {
       kind: 'image',
       remoteHost: 'devbox',
     });
+  });
+
+  it('previews text/markdown/log files while blocking secrets and cleans expired uploads', async () => {
+    expect(isPreviewableTextPath('/tmp/report.md')).toBe(true);
+    expect(isPreviewableTextPath('/tmp/error.log')).toBe(true);
+    expect(isPreviewableTextPath('/tmp/.env')).toBe(false);
+    expect(isPreviewableTextPath('/tmp/.env.production')).toBe(false);
+    expect(isPreviewableTextPath('/tmp/.env.example')).toBe(true);
+    expect(isPreviewableTextPath('/tmp/id_rsa')).toBe(false);
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'deskpilot-upload-clean-'));
+    try {
+      const subDir = path.join(tmpRoot, 'sess-old');
+      fs.mkdirSync(subDir, { recursive: true });
+      const oldFile = path.join(subDir, 'old.log');
+      const freshFile = path.join(tmpRoot, 'fresh.md');
+      fs.writeFileSync(oldFile, 'old log line\n', 'utf8');
+      fs.writeFileSync(freshFile, '# Fresh Report\nHello', 'utf8');
+
+      const preview = await readTextFilePreview({ rawPath: freshFile });
+      expect(preview.fileName).toBe('fresh.md');
+      expect(preview.content).toContain('# Fresh Report');
+      expect(preview.truncated).toBe(false);
+
+      const oldTime = new Date(Date.now() - 20 * 86_400_000);
+      fs.utimesSync(oldFile, oldTime, oldTime);
+
+      const cleaned = await cleanupExpiredUploads({ baseDir: tmpRoot, maxAgeDays: 14 });
+      expect(cleaned.deletedFiles).toBe(1);
+      expect(cleaned.remainingFiles).toBe(1);
+      expect(fs.existsSync(oldFile)).toBe(false);
+      expect(fs.existsSync(subDir)).toBe(false);
+      expect(fs.existsSync(freshFile)).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

@@ -37,6 +37,8 @@ export interface ProviderStatus {
   capabilities: ProviderCapabilities;
 }
 
+export type ClaudePermissionMode = 'default' | 'acceptEdits' | 'plan';
+
 export interface SessionSummary {
   id: string;
   provider: ProviderId;
@@ -48,6 +50,7 @@ export interface SessionSummary {
   createdAt: number;
   model?: string;
   reasoningEffort?: string;
+  permissionMode?: ClaudePermissionMode;
   activeTurnId?: string;
   pendingInteractionCount: number;
   preview?: string;
@@ -154,4 +157,64 @@ export interface VoiceRouteRequest {
     provider: ProviderId;
     title: string;
   }>;
+}
+
+export type GitFileChangeKind =
+  | 'modified'
+  | 'added'
+  | 'deleted'
+  | 'renamed'
+  | 'untracked'
+  | 'conflicted';
+
+export interface GitChangeFile {
+  path: string;
+  origPath?: string;
+  indexStatus: string;
+  workTreeStatus: string;
+  kind: GitFileChangeKind;
+  staged: boolean;
+  unstaged: boolean;
+  additions?: number;
+  deletions?: number;
+}
+
+export interface GitStatusResult {
+  isGitRepo: boolean;
+  branch?: string;
+  ahead?: number;
+  behind?: number;
+  repoRoot?: string;
+  files: GitChangeFile[];
+  totalAdditions: number;
+  totalDeletions: number;
+  truncated?: boolean;
+}
+
+export interface GitDiffResult {
+  path: string;
+  diff: string;
+  truncated: boolean;
+  binary?: boolean;
+  isUntracked?: boolean;
+}
+
+export type ExternalPushChannel =
+  | 'none'
+  | 'bark'
+  | 'ntfy'
+  | 'feishu'
+  | 'telegram'
+  | 'webhook';
+
+export interface NotificationPushConfig {
+  enabled: boolean;
+  channel: ExternalPushChannel;
+  endpoint: string;
+  authToken?: string;
+  chatId?: string;
+  onInteractionRequired: boolean;
+  onTurnCompleted: boolean;
+  onTurnFailed: boolean;
+  onlyWhenDisconnected: boolean;
 }

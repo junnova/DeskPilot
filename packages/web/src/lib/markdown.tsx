@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Check, Copy, FileCode2, Image as ImageIcon } from 'lucide-react';
 
 interface InlineRenderOptions {
   mediaResolver?: (rawSrc: string) => string | null;
   onPreviewImage?: (src: string, alt?: string) => void;
+  onPreviewFile?: (rawPath: string, label?: string) => void;
+  canPreviewFile?: (rawPath: string) => boolean;
 }
 
 const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|svg|avif|ico)(#.*)?$/i;
@@ -144,6 +146,19 @@ function renderInline(text: string, opts?: InlineRenderOptions): React.ReactNode
             onClick={() => opts.onPreviewImage?.(resolvedImg, label)}
           >
             <ImageIcon size={12} />
+            <span>{label}</span>
+          </button>,
+        );
+      } else if (opts?.onPreviewFile && (!opts.canPreviewFile || opts.canPreviewFile(fileUri))) {
+        nodes.push(
+          <button
+            key={key++}
+            type="button"
+            className="md-file-chip md-file-chip-clickable"
+            title={`点击预览 · ${fileUri}`}
+            onClick={() => opts.onPreviewFile?.(fileUri, label)}
+          >
+            <FileCode2 size={12} />
             <span>{label}</span>
           </button>,
         );
@@ -323,9 +338,15 @@ export const MarkdownContent: React.FC<{
   streaming?: boolean;
   mediaResolver?: (rawSrc: string) => string | null;
   onPreviewImage?: (src: string, alt?: string) => void;
-}> = ({ content, streaming, mediaResolver, onPreviewImage }) => {
-  const blocks = parseMarkdownBlocks(content);
-  const inlineOpts: InlineRenderOptions = { mediaResolver, onPreviewImage };
+  onPreviewFile?: (rawPath: string, label?: string) => void;
+  canPreviewFile?: (rawPath: string) => boolean;
+}> = React.memo(
+  ({ content, streaming, mediaResolver, onPreviewImage, onPreviewFile, canPreviewFile }) => {
+    const blocks = useMemo(() => parseMarkdownBlocks(content), [content]);
+    const inlineOpts: InlineRenderOptions = useMemo(
+      () => ({ mediaResolver, onPreviewImage, onPreviewFile, canPreviewFile }),
+      [mediaResolver, onPreviewImage, onPreviewFile, canPreviewFile],
+    );
 
   return (
     <div className="md-body">
@@ -398,4 +419,4 @@ export const MarkdownContent: React.FC<{
       {streaming && <span className="streaming-cursor" aria-label="generating" />}
     </div>
   );
-};
+});

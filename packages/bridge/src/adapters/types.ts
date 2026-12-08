@@ -1,5 +1,6 @@
 import type {
   ChatMessage,
+  ClaudePermissionMode,
   InteractionReply,
   InteractionRequest,
   MessageAttachment,
@@ -64,6 +65,14 @@ export interface AgentAdapter {
   forkSession?(
     sessionId: string,
     options?: { prompt?: string; attachments?: MessageAttachment[] },
+  ): Promise<SessionSummary>;
+  updateSessionSettings?(
+    sessionId: string,
+    settings: {
+      model?: string;
+      reasoningEffort?: string;
+      permissionMode?: ClaudePermissionMode;
+    },
   ): Promise<SessionSummary>;
   sendPrompt(
     sessionId: string,

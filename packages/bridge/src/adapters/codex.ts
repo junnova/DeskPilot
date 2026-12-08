@@ -219,6 +219,8 @@ export class CodexEndpoint {
   private readonly sessions = new Map<string, SessionSummary>();
   private readonly preferredModel = new Map<string, string>();
   private readonly preferredEffort = new Map<string, string>();
+  private readonly recentFileChangesByItem = new Map<string, ToolFileChange[]>();
+  private readonly recentFileChangesByThread = new Map<string, ToolFileChange[]>();
   private readonly activeTurns = new Map<string, string>();
   private readonly pendingInteractions = new Map<string, PendingCodexInteraction>();
   private readonly watchers = new Map<string, CodexWatcherState>();
@@ -659,6 +661,47 @@ export class CodexEndpoint {
     }
   }
 
+  async updateThreadSettings(
+    rawThreadId: string,
+    settings: { model?: string; reasoningEffort?: string },
+  ): Promise<SessionSummary> {
+    if (settings.model !== undefined) {
+      const m = settings.model.trim();
+      if (m) this.preferredModel.set(rawThreadId, m);
+      else this.preferredModel.delete(rawThreadId);
+    }
+    if (settings.reasoningEffort !== undefined) {
+      const e = settings.reasoningEffort.trim();
+      if (e) this.preferredEffort.set(rawThreadId, e);
+      else this.preferredEffort.delete(rawThreadId);
+    }
+
+    const existing = this.sessions.get(rawThreadId);
+    const now = Date.now();
+    const updated: SessionSummary = existing
+      ? {
+          ...existing,
+          model: this.preferredModel.get(rawThreadId) ?? existing.model,
+          reasoningEffort: this.preferredEffort.get(rawThreadId) ?? existing.reasoningEffort,
+        }
+      : {
+          id: encodeCodexSessionId(this.remoteHost, rawThreadId),
+          provider: 'codex',
+          title: 'Codex 会话',
+          cwd: process.cwd(),
+          remoteHost: this.remoteHost,
+          status: 'idle',
+          createdAt: now,
+          updatedAt: now,
+          model: this.preferredModel.get(rawThreadId),
+          reasoningEffort: this.preferredEffort.get(rawThreadId),
+          pendingInteractionCount: 0,
+        };
+    this.sessions.set(rawThreadId, updated);
+    this.events?.onSessionUpdated(updated);
+    return updated;
+  }
+
   async sendPrompt(
     rawThreadId: string,
     prompt: string,
@@ -1061,6 +1104,25 @@ export class CodexEndpoint {
     if (req.method === 'item/fileChange/requestApproval') {
       const reason = params.reason ? String(params.reason) : undefined;
       const grantRoot = params.grantRoot ? String(params.grantRoot) : undefined;
+      const itemId = params.itemId ? String(params.itemId) : '';
+      const rawChanges = Array.isArray(params.changes)
+        ? (params.changes as Array<{
+            path?: string;
+            kind?: { type?: string } | string;
+            diff?: string;
+          }>)
+        : null;
+      const filesFromParams: ToolFileChange[] | undefined = rawChanges?.length
+        ? rawChanges.map((c) => ({
+            path: c.path || 'unknown',
+            kind: typeof c.kind === 'string' ? c.kind : c.kind?.type,
+            diff: c.diff,
+          }))
+        : undefined;
+      const files =
+        filesFromParams ||
+        (itemId ? this.recentFileChangesByItem.get(itemId) : undefined) ||
+        this.recentFileChangesByThread.get(rawThreadId);
       const interaction: InteractionRequest = {
         id: interactionId,
         sessionId: publicSessionId,
@@ -1071,6 +1133,7 @@ export class CodexEndpoint {
         description: reason || (grantRoot ? `请求写入目录：${grantRoot}` : 'Codex 请求应用文件修改'),
         cwd: grantRoot,
         reason,
+        files,
         createdAt: Date.now(),
       };
       this.registerPendingInteraction(rawThreadId, req.id, req.method, interaction);
@@ -1239,6 +1302,19 @@ export class CodexEndpoint {
         const turnId = String(p.turnId || '');
         const item = p.item as CodexItemRaw | undefined;
         if (!item) break;
+        if (item.type === 'fileChange' && Array.isArray(item.changes) && item.changes.length > 0) {
+          const mappedFiles: ToolFileChange[] = item.changes.map((c) => ({
+            path: c.path || 'unknown',
+            kind: typeof c.kind === 'string' ? c.kind : c.kind?.type,
+            diff: c.diff,
+          }));
+          if (item.id) {
+            this.recentFileChangesByItem.set(item.id, mappedFiles);
+          }
+          if (rawThreadId) {
+            this.recentFileChangesByThread.set(rawThreadId, mappedFiles);
+          }
+        }
         const msg = this.mapThreadItemToMessage(
           publicSessionId,
           turnId,
@@ -1318,8 +1394,8 @@ export class CodexEndpoint {
       status: this.mapThreadStatus(t.status, t.id),
       createdAt,
       updatedAt,
-      model: t.model || prev?.model || this.preferredModel.get(t.id),
-      reasoningEffort: t.reasoningEffort || prev?.reasoningEffort || this.preferredEffort.get(t.id),
+      model: this.preferredModel.get(t.id) || t.model || prev?.model,
+      reasoningEffort: this.preferredEffort.get(t.id) || t.reasoningEffort || prev?.reasoningEffort,
       activeTurnId: this.activeTurns.get(t.id) || prev?.activeTurnId,
       pendingInteractionCount: pendingCount,
       preview: t.preview || prev?.preview,
@@ -1753,6 +1829,14 @@ export class CodexAdapter implements AgentAdapter {
   ): Promise<SessionSummary> {
     const { endpoint, rawThreadId } = this.resolveEndpointForSession(sessionId);
     return endpoint.forkSession(rawThreadId, options);
+  }
+
+  async updateSessionSettings(
+    sessionId: string,
+    settings: { model?: string; reasoningEffort?: string },
+  ): Promise<SessionSummary> {
+    const { endpoint, rawThreadId } = this.resolveEndpointForSession(sessionId);
+    return endpoint.updateThreadSettings(rawThreadId, settings);
   }
 
   async sendPrompt(

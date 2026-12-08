@@ -5,16 +5,38 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
 import { WebSocketServer, WebSocket } from 'ws';
-import type { ClientMessage, ServerMessage, VoiceRouteRequest } from '@deskpilot/protocol';
+import type {
+  ClientMessage,
+  NotificationPushConfig,
+  ServerMessage,
+  VoiceRouteRequest,
+} from '@deskpilot/protocol';
 import type { DeskPilotConfig, NetworkTarget } from './config.js';
 import type { SessionHub, ClientSink } from './hub.js';
+import { readGitFileDiff, readGitStatus } from './git.js';
 import {
+  cleanupExpiredUploads,
+  DEFAULT_UPLOAD_RETENTION_DAYS,
   getUploadLimits,
+  getUploadsStats,
   MAX_FILE_UPLOAD_BYTES,
   MediaError,
   readPreviewMedia,
+  readTextFilePreview,
   saveUploadedAttachment,
 } from './media.js';
+import type { ExternalNotifier } from './notifier.js';
+import {
+  AUTH_COOKIE_NAME,
+  AuthRateLimiter,
+  buildAuthCookieHeader,
+  extractClientIp,
+  isRequestSecure,
+  JumpTicketStore,
+  parseCookies,
+  resolveAllowedCorsOrigin,
+  timingSafeTokenEqual,
+} from './security.js';
 import { getCloudAsrStatus, routeVoiceTranscript, transcribeAudioBuffer } from './voice.js';
 
 const MIME_TYPES: Record<string, string> = {
@@ -34,6 +56,8 @@ export interface BridgeServerOptions {
   config: DeskPilotConfig;
   network: NetworkTarget;
   hub: SessionHub;
+  notifier?: ExternalNotifier;
+  ticketStore?: JumpTicketStore;
   webDistDir?: string;
   publicBaseUrl?: string;
   networkLabel?: string;
@@ -43,6 +67,7 @@ export interface BridgeServerOptions {
 export interface BridgeServerHandle {
   httpServer: http.Server;
   wss: WebSocketServer;
+  publicBaseUrl: string;
   pairUrl: string;
   wsUrl: string;
   setPublicBaseUrl(url: string, label?: string): void;
@@ -74,18 +99,54 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
   const getWsUrl = () =>
     `${currentBaseUrl.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:')}/ws`;
 
-  const checkBearerToken = (req: http.IncomingMessage): boolean => {
+  const rateLimiter = new AuthRateLimiter();
+  const ticketStore = options.ticketStore ?? new JumpTicketStore();
+
+  const extractTokenCandidate = (req: http.IncomingMessage): string => {
     const authHeader = req.headers.authorization || '';
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (bearer) return bearer;
+    const cookies = parseCookies(req.headers.cookie);
+    if (cookies[AUTH_COOKIE_NAME]) return cookies[AUTH_COOKIE_NAME];
     const urlObj = new URL(req.url || '/', 'http://localhost');
-    const queryToken = urlObj.searchParams.get('token') || '';
-    const candidate = bearer || queryToken;
-    return candidate.length > 0 && candidate === config.token;
+    return urlObj.searchParams.get('token') || '';
+  };
+
+  const requireAuth = (req: http.IncomingMessage, res: http.ServerResponse): boolean => {
+    const clientIp = extractClientIp(req);
+    const blocked = rateLimiter.checkBlocked(clientIp);
+    if (blocked.blocked) {
+      res.setHeader('Retry-After', String(blocked.retryAfterSec));
+      sendJson(res, 429, {
+        error: `认证失败次数过多，请 ${blocked.retryAfterSec} 秒后再试`,
+      });
+      return false;
+    }
+    const candidate = extractTokenCandidate(req);
+    if (timingSafeTokenEqual(candidate, config.token)) {
+      rateLimiter.recordSuccess(clientIp);
+      return true;
+    }
+    const afterFail = rateLimiter.recordFailure(clientIp);
+    if (afterFail.blocked) {
+      res.setHeader('Retry-After', String(afterFail.retryAfterSec));
+      sendJson(res, 429, {
+        error: `认证失败次数过多，请 ${afterFail.retryAfterSec} 秒后再试`,
+      });
+      return false;
+    }
+    sendJson(res, 401, { error: 'Unauthorized' });
+    return false;
   };
 
   const httpServer = http.createServer(async (req, res) => {
-    // Allow local/LAN dev frontend to talk to bridge cleanly
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    const allowedOrigin = resolveAllowedCorsOrigin(originHeader, currentBaseUrl);
+    if (allowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Vary', 'Origin');
+    }
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
 
@@ -112,12 +173,45 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
         return;
       }
 
-      if (pathname === '/pair' && req.method === 'GET') {
-        if (!checkBearerToken(req)) {
-          res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
-          res.end('Unauthorized: missing or invalid token.');
+      // Establish HttpOnly auth cookie for same-origin browser media/preview requests
+      if (pathname === '/api/auth/session' && req.method === 'POST') {
+        if (!requireAuth(req, res)) return;
+        res.setHeader('Set-Cookie', buildAuthCookieHeader(config.token, isRequestSecure(req)));
+        sendJson(res, 200, { ok: true, hostName: config.hostName });
+        return;
+      }
+
+      // Redeem a single-use short-lived jump ticket from push notifications (e.g. Feishu WebView)
+      if (pathname === '/api/auth/redeem-ticket' && req.method === 'POST') {
+        const clientIp = extractClientIp(req);
+        const blocked = rateLimiter.checkBlocked(clientIp);
+        if (blocked.blocked) {
+          res.setHeader('Retry-After', String(blocked.retryAfterSec));
+          sendJson(res, 429, {
+            error: `尝试次数过多，请 ${blocked.retryAfterSec} 秒后再试`,
+          });
           return;
         }
+        const body = await readJsonBody<{ ticket?: string }>(req);
+        const record = ticketStore.redeem(body.ticket || '');
+        if (!record) {
+          rateLimiter.recordFailure(clientIp);
+          sendJson(res, 401, { error: '跳转票据已失效或已被使用，请重新扫码或输入令牌' });
+          return;
+        }
+        rateLimiter.recordSuccess(clientIp);
+        res.setHeader('Set-Cookie', buildAuthCookieHeader(config.token, isRequestSecure(req)));
+        sendJson(res, 200, {
+          ok: true,
+          token: config.token,
+          hostName: config.hostName,
+          sessionKey: record.sessionKey,
+        });
+        return;
+      }
+
+      if (pathname === '/pair' && req.method === 'GET') {
+        if (!requireAuth(req, res)) return;
         const pairUrl = getPairUrl();
         const qrSvg = await QRCode.toString(pairUrl, { type: 'svg', margin: 2, width: 280 });
         const html = renderPairPageHtml({
@@ -137,10 +231,7 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
       }
 
       if (pathname === '/api/pair-info' && req.method === 'GET') {
-        if (!checkBearerToken(req)) {
-          sendJson(res, 401, { error: 'Unauthorized' });
-          return;
-        }
+        if (!requireAuth(req, res)) return;
         const pairUrl = getPairUrl();
         const wsUrl = getWsUrl();
         const qrSvg = await QRCode.toString(pairUrl, { type: 'svg', margin: 1 });
@@ -159,10 +250,7 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
       }
 
       if (pathname === '/api/voice/route' && req.method === 'POST') {
-        if (!checkBearerToken(req)) {
-          sendJson(res, 401, { error: 'Unauthorized' });
-          return;
-        }
+        if (!requireAuth(req, res)) return;
         const body = await readJsonBody<VoiceRouteRequest>(req);
         const result = routeVoiceTranscript(body);
         sendJson(res, 200, result);
@@ -170,10 +258,7 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
       }
 
       if (pathname === '/api/voice/transcribe' && req.method === 'POST') {
-        if (!checkBearerToken(req)) {
-          sendJson(res, 401, { error: 'Unauthorized' });
-          return;
-        }
+        if (!requireAuth(req, res)) return;
         const mimeType = (req.headers['content-type'] || 'audio/webm').split(';')[0].trim();
         const lang = urlObj.searchParams.get('lang') || 'zh';
         const buffer = await readRawBody(req, 15 * 1024 * 1024);
@@ -183,10 +268,7 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
       }
 
       if (pathname === '/api/uploads' && req.method === 'POST') {
-        if (!checkBearerToken(req)) {
-          sendJson(res, 401, { error: 'Unauthorized' });
-          return;
-        }
+        if (!requireAuth(req, res)) return;
         const fileName = urlObj.searchParams.get('filename') || 'attachment.bin';
         const sessionId = urlObj.searchParams.get('sessionId') || undefined;
         const remoteHost = urlObj.searchParams.get('remoteHost') || undefined;
@@ -206,11 +288,30 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
         return;
       }
 
+      if (pathname === '/api/uploads/stats' && req.method === 'GET') {
+        if (!requireAuth(req, res)) return;
+        const stats = await getUploadsStats();
+        sendJson(res, 200, {
+          ...stats,
+          retentionDays: DEFAULT_UPLOAD_RETENTION_DAYS,
+        });
+        return;
+      }
+
+      if (pathname === '/api/uploads/cleanup' && req.method === 'POST') {
+        if (!requireAuth(req, res)) return;
+        const body = await readJsonBody<{ maxAgeDays?: number }>(req);
+        const maxAgeDays =
+          typeof body.maxAgeDays === 'number' && Number.isFinite(body.maxAgeDays)
+            ? body.maxAgeDays
+            : DEFAULT_UPLOAD_RETENTION_DAYS;
+        const result = await cleanupExpiredUploads({ maxAgeDays });
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (pathname === '/api/media' && req.method === 'GET') {
-        if (!checkBearerToken(req)) {
-          sendJson(res, 401, { error: 'Unauthorized' });
-          return;
-        }
+        if (!requireAuth(req, res)) return;
         const rawPath = urlObj.searchParams.get('path') || '';
         const remoteHost = urlObj.searchParams.get('remoteHost') || undefined;
         const { buffer, mimeType } = await readPreviewMedia({
@@ -229,6 +330,83 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
         return;
       }
 
+      if (pathname === '/api/files/preview' && req.method === 'GET') {
+        if (!requireAuth(req, res)) return;
+        const rawPath = urlObj.searchParams.get('path') || '';
+        const remoteHost = urlObj.searchParams.get('remoteHost') || undefined;
+        const preview = await readTextFilePreview({
+          rawPath,
+          remoteHost,
+          extraSshHosts: options.extraSshHosts,
+        });
+        sendJson(res, 200, preview);
+        return;
+      }
+
+      if (pathname === '/api/git/status' && req.method === 'GET') {
+        if (!requireAuth(req, res)) return;
+        const cwd = urlObj.searchParams.get('cwd') || '';
+        const remoteHost = urlObj.searchParams.get('remoteHost') || undefined;
+        const result = await readGitStatus({
+          cwd,
+          remoteHost,
+          extraSshHosts: options.extraSshHosts,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (pathname === '/api/git/diff' && req.method === 'GET') {
+        if (!requireAuth(req, res)) return;
+        const cwd = urlObj.searchParams.get('cwd') || '';
+        const filePath = urlObj.searchParams.get('path') || '';
+        const remoteHost = urlObj.searchParams.get('remoteHost') || undefined;
+        const untracked = urlObj.searchParams.get('untracked') === '1';
+        const result = await readGitFileDiff({
+          cwd,
+          filePath,
+          remoteHost,
+          untracked,
+          extraSshHosts: options.extraSshHosts,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (pathname === '/api/notifications/config' && req.method === 'GET') {
+        if (!requireAuth(req, res)) return;
+        if (!options.notifier) {
+          sendJson(res, 404, { error: 'External notifier unavailable' });
+          return;
+        }
+        sendJson(res, 200, { config: options.notifier.getConfig() });
+        return;
+      }
+
+      if (pathname === '/api/notifications/config' && req.method === 'POST') {
+        if (!requireAuth(req, res)) return;
+        if (!options.notifier) {
+          sendJson(res, 404, { error: 'External notifier unavailable' });
+          return;
+        }
+        const body = await readJsonBody<Partial<NotificationPushConfig>>(req);
+        const saved = options.notifier.updateConfig(body);
+        sendJson(res, 200, { config: saved });
+        return;
+      }
+
+      if (pathname === '/api/notifications/test' && req.method === 'POST') {
+        if (!requireAuth(req, res)) return;
+        if (!options.notifier) {
+          sendJson(res, 404, { error: 'External notifier unavailable' });
+          return;
+        }
+        const body = await readJsonBody<Partial<NotificationPushConfig>>(req);
+        await options.notifier.sendTest(body && Object.keys(body).length > 0 ? body : undefined);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
       // Serve embedded mobile-first PWA static files
       serveStaticPwa(webDistDir, pathname, res);
     } catch (err) {
@@ -244,7 +422,18 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
 
   const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
 
-  wss.on('connection', (ws: WebSocket) => {
+  wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
+    const clientIp = extractClientIp(req);
+    const blocked = rateLimiter.checkBlocked(clientIp);
+    if (blocked.blocked) {
+      try {
+        ws.close(4003, 'Too many failed auth attempts');
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
     const clientId = crypto.randomUUID();
     const sink: ClientSink = {
       id: clientId,
@@ -278,6 +467,13 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
         });
         return;
       }
+      if (parsed.type === 'hello') {
+        if (timingSafeTokenEqual(parsed.token, config.token)) {
+          rateLimiter.recordSuccess(clientIp);
+        } else {
+          rateLimiter.recordFailure(clientIp);
+        }
+      }
       void hub.handleClientMessage(sink, parsed);
     });
 
@@ -301,6 +497,9 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
   return {
     httpServer,
     wss,
+    get publicBaseUrl() {
+      return currentBaseUrl;
+    },
     get pairUrl() {
       return getPairUrl();
     },
@@ -529,10 +728,12 @@ function serveStaticPwa(webDistDir: string, pathname: string, res: http.ServerRe
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
   const content = fs.readFileSync(filePath);
+  const baseName = path.basename(filePath).toLowerCase();
+  const noCache = ext === '.html' || baseName === 'sw.js' || baseName === 'manifest.webmanifest';
   res.writeHead(200, {
     'Content-Type': contentType,
     'Content-Length': content.length,
-    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
+    'Cache-Control': noCache ? 'no-cache' : 'public, max-age=31536000, immutable',
   });
   res.end(content);
 }

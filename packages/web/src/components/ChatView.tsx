@@ -1,14 +1,19 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
   Brain,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
+  FileDiff,
   FileText,
   Folder,
   GitBranch,
   Image as ImageIcon,
   Layers,
+  Loader2,
   Lock,
   RefreshCw,
   SlidersHorizontal,
@@ -18,22 +23,34 @@ import {
 } from 'lucide-react';
 import type {
   ChatMessage,
+  ClaudePermissionMode,
   InteractionReply,
   InteractionRequest,
   MessageAttachment,
+  ProviderStatus,
   SessionSummary,
+  ToolFileChange,
 } from '@deskpilot/protocol';
 import { MarkdownContent } from '../lib/markdown';
-import { buildMediaPreviewUrl, formatFileSize } from '../lib/media';
+import {
+  buildMediaPreviewUrl,
+  fetchTextFilePreview,
+  formatFileSize,
+  isPreviewableTextFile,
+  type TextFilePreviewResponse,
+} from '../lib/media';
 import type { UserPreferences } from '../lib/preferences';
 import { ApprovalCard } from './ApprovalCard';
-import { formatModelMeta, providerBadgeLabel } from './SessionList';
+import { DiffView, summarizeDiff } from './DiffView';
+import { GitChangesDrawer } from './GitChangesDrawer';
+import { formatEffortLabel, formatModelMeta, providerBadgeLabel } from './SessionList';
 import { VoiceComposer } from './VoiceComposer';
 
 interface ChatViewProps {
   baseUrl: string;
   token: string;
   session: SessionSummary;
+  providerStatus?: ProviderStatus;
   messages: ChatMessage[];
   pendingInteractions: InteractionRequest[];
   loadingHistory: boolean;
@@ -57,13 +74,63 @@ interface ChatViewProps {
   ) => void;
   onCancelTurn: () => void;
   onReplyInteraction: (reply: InteractionReply) => void;
+  onUpdateSessionSettings?: (settings: {
+    model?: string;
+    reasoningEffort?: string;
+    permissionMode?: ClaudePermissionMode;
+  }) => void;
+  onOverlayOpenChange?: (open: boolean) => void;
+  closeOverlayRef?: React.MutableRefObject<(() => void) | null>;
 }
 
 type RenderEntry =
   | { kind: 'message'; message: ChatMessage }
   | { kind: 'steps'; id: string; steps: ChatMessage[] };
 
-const SingleStepItem: React.FC<{ message: ChatMessage }> = ({ message }) => {
+const ToolFileRow: React.FC<{ file: ToolFileChange }> = ({ file }) => {
+  const hasDiff = Boolean(file.diff && file.diff.trim());
+  const [open, setOpen] = useState(false);
+  const stats = hasDiff ? summarizeDiff(file.diff) : null;
+
+  return (
+    <li className="tool-file-li">
+      {hasDiff ? (
+        <button
+          type="button"
+          className="tool-file-row clickable"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+        >
+          {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          <span className={`file-kind kind-${(file.kind || 'edit').toLowerCase()}`}>
+            {file.kind || 'edit'}
+          </span>
+          <code className="tool-file-path" title={file.path}>
+            {file.path}
+          </code>
+          {stats && (stats.additions > 0 || stats.deletions > 0) && (
+            <span className="diff-stat-pair">
+              {stats.additions > 0 && <span className="diff-stat-add">+{stats.additions}</span>}
+              {stats.deletions > 0 && <span className="diff-stat-del">-{stats.deletions}</span>}
+            </span>
+          )}
+        </button>
+      ) : (
+        <div className="tool-file-row">
+          <span className={`file-kind kind-${(file.kind || 'edit').toLowerCase()}`}>
+            {file.kind || 'edit'}
+          </span>
+          <code className="tool-file-path" title={file.path}>
+            {file.path}
+          </code>
+        </div>
+      )}
+      {open && file.diff && <DiffView diff={file.diff} compact />}
+    </li>
+  );
+};
+
+const SingleStepItem: React.FC<{ message: ChatMessage }> = React.memo(({ message }) => {
   const [open, setOpen] = useState(message.tool?.status === 'running');
 
   if (message.role === 'reasoning') {
@@ -118,10 +185,7 @@ const SingleStepItem: React.FC<{ message: ChatMessage }> = ({ message }) => {
           {tool?.files && tool.files.length > 0 && (
             <ul className="tool-files">
               {tool.files.map((f, i) => (
-                <li key={i}>
-                  <span className="file-kind">{f.kind || 'edit'}</span>
-                  <code>{f.path}</code>
-                </li>
+                <ToolFileRow key={`${f.path}-${i}`} file={f} />
               ))}
             </ul>
           )}
@@ -134,49 +198,92 @@ const SingleStepItem: React.FC<{ message: ChatMessage }> = ({ message }) => {
       )}
     </div>
   );
-};
+});
 
-const StepGroupCard: React.FC<{ steps: ChatMessage[]; defaultExpanded: boolean }> = ({
-  steps,
-  defaultExpanded,
-}) => {
-  const hasRunning = steps.some((s) => s.streaming || s.tool?.status === 'running');
-  const [open, setOpen] = useState(hasRunning || defaultExpanded);
+const StepGroupCard: React.FC<{ steps: ChatMessage[]; defaultExpanded: boolean }> = React.memo(
+  ({ steps, defaultExpanded }) => {
+    const hasRunning = steps.some((s) => s.streaming || s.tool?.status === 'running');
+    const [open, setOpen] = useState(hasRunning || defaultExpanded);
 
-  useEffect(() => {
-    if (hasRunning) setOpen(true);
-  }, [hasRunning]);
+    useEffect(() => {
+      if (hasRunning) setOpen(true);
+    }, [hasRunning]);
 
-  useEffect(() => {
-    if (!hasRunning) setOpen(defaultExpanded);
-  }, [defaultExpanded, hasRunning]);
+    useEffect(() => {
+      if (!hasRunning) setOpen(defaultExpanded);
+    }, [defaultExpanded, hasRunning]);
 
-  const toolCount = steps.filter((s) => s.role === 'tool').length;
-  const thinkCount = steps.filter((s) => s.role === 'reasoning').length;
+    const toolCount = steps.filter((s) => s.role === 'tool').length;
+    const thinkCount = steps.filter((s) => s.role === 'reasoning').length;
 
-  const summaryParts: string[] = [];
-  if (thinkCount > 0) summaryParts.push(`${thinkCount} 段思考`);
-  if (toolCount > 0) summaryParts.push(`${toolCount} 次工具调用`);
+    const summaryParts: string[] = [];
+    if (thinkCount > 0) summaryParts.push(`${thinkCount} 段思考`);
+    if (toolCount > 0) summaryParts.push(`${toolCount} 次工具调用`);
 
-  return (
-    <div className={`step-group-card ${hasRunning ? 'running' : ''}`}>
-      <button type="button" className="step-group-head" onClick={() => setOpen(!open)}>
-        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        <Layers size={14} />
-        <span className="step-group-label">
-          {hasRunning ? '正在执行步骤' : '执行过程'} · {summaryParts.join(' / ') || `${steps.length} 步`}
-        </span>
-      </button>
-      {open && (
-        <div className="step-group-list">
-          {steps.map((step) => (
-            <SingleStepItem key={step.id} message={step} />
-          ))}
+    return (
+      <div className={`step-group-card ${hasRunning ? 'running' : ''}`}>
+        <button type="button" className="step-group-head" onClick={() => setOpen(!open)}>
+          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          <Layers size={14} />
+          <span className="step-group-label">
+            {hasRunning ? '正在执行步骤' : '执行过程'} · {summaryParts.join(' / ') || `${steps.length} 步`}
+          </span>
+        </button>
+        {open && (
+          <div className="step-group-list">
+            {steps.map((step) => (
+              <SingleStepItem key={step.id} message={step} />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  },
+);
+
+const ChatMessageRow: React.FC<{
+  message: ChatMessage;
+  baseUrl: string;
+  token: string;
+  remoteHost?: string;
+  resolveMediaUrl: (rawSrc: string) => string | null;
+  onPreviewImage: (src: string, alt?: string) => void;
+  onPreviewFile: (rawPath: string, label?: string, remoteHost?: string) => void;
+}> = React.memo(
+  ({ message, baseUrl, token, remoteHost, resolveMediaUrl, onPreviewImage, onPreviewFile }) => {
+    if (message.role === 'system') {
+      return <div className="msg-system">{message.content}</div>;
+    }
+    return (
+      <div className={`msg-row msg-${message.role}`}>
+        <div className="msg-bubble">
+          {message.attachments && message.attachments.length > 0 && (
+            <MessageAttachments
+              attachments={message.attachments}
+              baseUrl={baseUrl}
+              token={token}
+              defaultRemoteHost={remoteHost}
+              onPreviewImage={onPreviewImage}
+              onPreviewFile={onPreviewFile}
+            />
+          )}
+          {message.role === 'user' ? (
+            message.content ? <div className="msg-user-text">{message.content}</div> : null
+          ) : (
+            <MarkdownContent
+              content={message.content}
+              streaming={message.streaming}
+              mediaResolver={resolveMediaUrl}
+              onPreviewImage={onPreviewImage}
+              onPreviewFile={(rawPath, label) => onPreviewFile(rawPath, label, remoteHost)}
+              canPreviewFile={isPreviewableTextFile}
+            />
+          )}
         </div>
-      )}
-    </div>
-  );
-};
+      </div>
+    );
+  },
+);
 
 const MessageAttachments: React.FC<{
   attachments: MessageAttachment[];
@@ -184,7 +291,8 @@ const MessageAttachments: React.FC<{
   token: string;
   defaultRemoteHost?: string;
   onPreviewImage: (src: string, alt?: string) => void;
-}> = ({ attachments, baseUrl, token, defaultRemoteHost, onPreviewImage }) => {
+  onPreviewFile: (rawPath: string, label?: string, remoteHost?: string) => void;
+}> = ({ attachments, baseUrl, token, defaultRemoteHost, onPreviewImage, onPreviewFile }) => {
   const [brokenIds, setBrokenIds] = useState<Record<string, boolean>>({});
   const images = attachments.filter((a) => a.kind === 'image');
   const files = attachments.filter((a) => a.kind !== 'image');
@@ -231,13 +339,33 @@ const MessageAttachments: React.FC<{
 
       {files.length > 0 && (
         <div className="msg-file-list">
-          {files.map((att) => (
-            <div key={att.id} className="msg-file-chip" title={att.path}>
-              <FileText size={14} />
-              <span className="msg-file-name">{att.name}</span>
-              {att.size ? <span className="msg-file-size">{formatFileSize(att.size)}</span> : null}
-            </div>
-          ))}
+          {files.map((att) => {
+            const canPreview = isPreviewableTextFile(att.path);
+            if (canPreview) {
+              return (
+                <button
+                  key={att.id}
+                  type="button"
+                  className="msg-file-chip clickable"
+                  title={`点击只读预览 · ${att.path}`}
+                  onClick={() =>
+                    onPreviewFile(att.path, att.name, att.remoteHost || defaultRemoteHost)
+                  }
+                >
+                  <FileText size={14} />
+                  <span className="msg-file-name">{att.name}</span>
+                  {att.size ? <span className="msg-file-size">{formatFileSize(att.size)}</span> : null}
+                </button>
+              );
+            }
+            return (
+              <div key={att.id} className="msg-file-chip" title={att.path}>
+                <FileText size={14} />
+                <span className="msg-file-name">{att.name}</span>
+                {att.size ? <span className="msg-file-size">{formatFileSize(att.size)}</span> : null}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
@@ -248,6 +376,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   baseUrl,
   token,
   session,
+  providerStatus,
   messages,
   pendingInteractions,
   loadingHistory,
@@ -266,20 +395,33 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSendText,
   onCancelTurn,
   onReplyInteraction,
+  onUpdateSessionSettings,
+  onOverlayOpenChange,
+  closeOverlayRef,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
+  const scrollRafRef = useRef<number | null>(null);
   const prevSessionIdRef = useRef<string | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [hasUnseenBelow, setHasUnseenBelow] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [gitDrawerOpen, setGitDrawerOpen] = useState(false);
   const optionsMenuRef = useRef<HTMLDivElement | null>(null);
+  const modelBadgeRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    setGitDrawerOpen(false);
+  }, [session.id]);
 
   useEffect(() => {
     if (!optionsOpen) return;
     const onDocClick = (e: MouseEvent) => {
-      if (optionsMenuRef.current && !optionsMenuRef.current.contains(e.target as Node)) {
-        setOptionsOpen(false);
-      }
+      const target = e.target as Node;
+      if (optionsMenuRef.current?.contains(target)) return;
+      if (modelBadgeRef.current?.contains(target)) return;
+      setOptionsOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOptionsOpen(false);
@@ -322,11 +464,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return result;
   }, [messages]);
 
+  const scrollToBottom = useCallback((smooth = false) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickToBottomRef.current = true;
+    setShowScrollBottom(false);
+    setHasUnseenBelow(false);
+    if (smooth && typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, []);
+
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickToBottomRef.current = distanceToBottom < 120;
+    const isNearBottom = distanceToBottom < 120;
+    stickToBottomRef.current = isNearBottom;
+    setShowScrollBottom(distanceToBottom > 180);
+    if (isNearBottom) {
+      setHasUnseenBelow(false);
+    }
   };
 
   // Always jump to bottom when switching sessions
@@ -334,22 +494,66 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (prevSessionIdRef.current !== session.id) {
       prevSessionIdRef.current = session.id;
       stickToBottomRef.current = true;
+      setShowScrollBottom(false);
+      setHasUnseenBelow(false);
       requestAnimationFrame(() => {
-        bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+        const el = scrollRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
       });
     }
   }, [session.id, messages.length]);
 
-  // Smooth scroll on live incoming deltas only when user hasn't scrolled up
+  // Keep pinned to bottom via rAF scrollTop (never fights user scroll like repeated smooth scrollIntoView)
   useEffect(() => {
     if (stickToBottomRef.current) {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        const el = scrollRef.current;
+        if (el && stickToBottomRef.current) {
+          el.scrollTop = el.scrollHeight;
+        }
+      });
+    } else if (messages.length > 0 || pendingInteractions.length > 0) {
+      setHasUnseenBelow(true);
     }
+    return () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
   }, [messages.length, messages[messages.length - 1]?.content, pendingInteractions.length]);
 
   const isRunning = session.status === 'running';
   const { modelLabel, effortLabel } = formatModelMeta(session.model, session.reasoningEffort);
   const [lightbox, setLightbox] = useState<{ src: string; alt?: string } | null>(null);
+  const [filePreview, setFilePreview] = useState<{
+    title: string;
+    path: string;
+    loading: boolean;
+    data?: TextFilePreviewResponse;
+    error?: string;
+    rawMode?: boolean;
+  } | null>(null);
+  const [copiedPreview, setCopiedPreview] = useState(false);
+
+  const availableModels = providerStatus?.models || [];
+  const activeModelOption = useMemo(() => {
+    if (availableModels.length === 0) return undefined;
+    return (
+      availableModels.find((m) => m.id === session.model) ||
+      availableModels.find((m) => m.isDefault) ||
+      availableModels[0]
+    );
+  }, [availableModels, session.model]);
+  const supportedEfforts = activeModelOption?.supportedEfforts || [];
+  const canSwitchSessionSettings = Boolean(
+    onUpdateSessionSettings &&
+      (availableModels.length > 0 || session.provider === 'claude'),
+  );
 
   const resolveMediaUrl = useCallback(
     (rawSrc: string) => buildMediaPreviewUrl(baseUrl, token, rawSrc, session.remoteHost),
@@ -360,14 +564,79 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setLightbox({ src, alt });
   }, []);
 
+  const handlePreviewFile = useCallback(
+    (rawPath: string, label?: string, remoteHost?: string) => {
+      if (!isPreviewableTextFile(rawPath)) return;
+      const cleanPath = rawPath.split('#')[0];
+      const fallbackTitle = label || cleanPath.split(/[\\/]/).pop() || cleanPath;
+      setCopiedPreview(false);
+      setFilePreview({
+        title: fallbackTitle,
+        path: cleanPath,
+        loading: true,
+        rawMode: false,
+      });
+      fetchTextFilePreview({
+        baseUrl,
+        token,
+        rawPath: cleanPath,
+        remoteHost: remoteHost || session.remoteHost,
+      })
+        .then((data) => {
+          setFilePreview((cur) =>
+            cur && cur.path === cleanPath ? { ...cur, loading: false, data } : cur,
+          );
+        })
+        .catch((err) => {
+          setFilePreview((cur) =>
+            cur && cur.path === cleanPath
+              ? {
+                  ...cur,
+                  loading: false,
+                  error: err instanceof Error ? err.message : '预览文件失败',
+                }
+              : cur,
+          );
+        });
+    },
+    [baseUrl, token, session.remoteHost],
+  );
+
   useEffect(() => {
-    if (!lightbox) return;
+    if (!lightbox && !filePreview) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setLightbox(null);
+      if (e.key === 'Escape') {
+        setLightbox(null);
+        setFilePreview(null);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [lightbox]);
+  }, [lightbox, filePreview]);
+
+  useLayoutEffect(() => {
+    onOverlayOpenChange?.(
+      gitDrawerOpen || Boolean(filePreview) || Boolean(lightbox) || optionsOpen,
+    );
+  }, [gitDrawerOpen, filePreview, lightbox, optionsOpen, onOverlayOpenChange]);
+
+  useEffect(() => {
+    if (!closeOverlayRef) return;
+    closeOverlayRef.current = () => {
+      if (lightbox) {
+        setLightbox(null);
+      } else if (filePreview) {
+        setFilePreview(null);
+      } else if (gitDrawerOpen) {
+        setGitDrawerOpen(false);
+      } else if (optionsOpen) {
+        setOptionsOpen(false);
+      }
+    };
+    return () => {
+      closeOverlayRef.current = null;
+    };
+  }, [closeOverlayRef, lightbox, filePreview, gitDrawerOpen, optionsOpen]);
 
   return (
     <section className="chat-pane">
@@ -403,6 +672,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {session.status === 'error' && '出错'}
               {session.status === 'idle' && '空闲'}
             </span>
+            {session.cwd && (
+              <button
+                type="button"
+                className={`icon-btn ${gitDrawerOpen ? 'active-subtle' : ''}`}
+                onClick={() => setGitDrawerOpen(true)}
+                title="查看项目 Git 改动（只读）"
+                aria-label="查看项目 Git 改动"
+              >
+                <FileDiff size={15} />
+              </button>
+            )}
             {onRefreshHistory && (
               <button
                 type="button"
@@ -426,7 +706,98 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <SlidersHorizontal size={15} />
               </button>
               {optionsOpen && (
-                <div className="chat-options-popover" role="dialog" aria-label="快捷开关">
+                <div className="chat-options-popover" role="dialog" aria-label="会话设置与快捷开关">
+                  {canSwitchSessionSettings && (
+                    <div className="session-runtime-section">
+                      <div className="mode-popover-header">当前会话模型与模式（下轮生效）</div>
+                      {availableModels.length > 0 && (
+                        <label className="runtime-select-row">
+                          <span>模型</span>
+                          <select
+                            value={session.model || activeModelOption?.id || ''}
+                            disabled={isRunning}
+                            onChange={(e) => {
+                              const nextModel = e.target.value;
+                              const opt = availableModels.find((m) => m.id === nextModel);
+                              const nextEffort =
+                                opt?.supportedEfforts &&
+                                session.reasoningEffort &&
+                                opt.supportedEfforts.includes(session.reasoningEffort)
+                                  ? session.reasoningEffort
+                                  : opt?.defaultEffort || '';
+                              onUpdateSessionSettings?.({
+                                model: nextModel,
+                                reasoningEffort: nextEffort || undefined,
+                              });
+                            }}
+                          >
+                            {availableModels.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.displayName}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      {supportedEfforts.length > 0 && (
+                        <div className="runtime-effort-block">
+                          <span>推理强度</span>
+                          <div className="runtime-chip-row">
+                            {supportedEfforts.map((eff) => {
+                              const active =
+                                (session.reasoningEffort || activeModelOption?.defaultEffort) ===
+                                eff;
+                              return (
+                                <button
+                                  key={eff}
+                                  type="button"
+                                  disabled={isRunning}
+                                  className={`runtime-chip ${active ? 'active' : ''}`}
+                                  onClick={() =>
+                                    onUpdateSessionSettings?.({
+                                      model: session.model || activeModelOption?.id,
+                                      reasoningEffort: eff,
+                                    })
+                                  }
+                                >
+                                  {formatEffortLabel(eff) || eff}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                      {session.provider === 'claude' && (
+                        <div className="runtime-effort-block">
+                          <span>Claude 权限模式</span>
+                          <div className="runtime-chip-row">
+                            {(
+                              [
+                                ['default', '默认'],
+                                ['acceptEdits', '自动编辑'],
+                                ['plan', '仅规划'],
+                              ] as Array<[ClaudePermissionMode, string]>
+                            ).map(([mode, label]) => {
+                              const active = (session.permissionMode || 'default') === mode;
+                              return (
+                                <button
+                                  key={mode}
+                                  type="button"
+                                  disabled={isRunning}
+                                  className={`runtime-chip ${active ? 'active' : ''}`}
+                                  onClick={() =>
+                                    onUpdateSessionSettings?.({ permissionMode: mode })
+                                  }
+                                >
+                                  {label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div className="mode-popover-header">快捷开关</div>
                   {cloudAsrAvailable && (
                     <>
@@ -496,12 +867,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
             {providerBadgeLabel(session.provider)}
           </span>
           {session.remoteHost && <span className="ssh-badge">SSH</span>}
-          {(modelLabel || effortLabel) && (
-            <span className="chat-model-badge">
-              {modelLabel}
-              {modelLabel && effortLabel ? ' · ' : ''}
-              {effortLabel}
-            </span>
+          {(modelLabel || effortLabel || canSwitchSessionSettings) && (
+            <button
+              ref={modelBadgeRef}
+              type="button"
+              className={`chat-model-badge ${canSwitchSessionSettings ? 'clickable' : ''}`}
+              onClick={() => canSwitchSessionSettings && setOptionsOpen((v) => !v)}
+              title={canSwitchSessionSettings ? '点击切换模型或推理等级' : undefined}
+            >
+              <span>
+                {modelLabel || '默认模型'}
+                {effortLabel ? ` · ${effortLabel}` : ''}
+                {session.provider === 'claude' &&
+                session.permissionMode &&
+                session.permissionMode !== 'default'
+                  ? ` · ${session.permissionMode === 'plan' ? 'Plan' : 'AutoEdit'}`
+                  : ''}
+              </span>
+              {canSwitchSessionSettings && <ChevronDown size={11} />}
+            </button>
           )}
           <span className="chat-header-cwd" title={session.cwd}>
             <Folder size={12} />
@@ -531,38 +915,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 />
               );
             }
-            const msg = entry.message;
-            if (msg.role === 'system') {
-              return (
-                <div key={msg.id} className="msg-system">
-                  {msg.content}
-                </div>
-              );
-            }
             return (
-              <div key={msg.id} className={`msg-row msg-${msg.role}`}>
-                <div className="msg-bubble">
-                  {msg.attachments && msg.attachments.length > 0 && (
-                    <MessageAttachments
-                      attachments={msg.attachments}
-                      baseUrl={baseUrl}
-                      token={token}
-                      defaultRemoteHost={session.remoteHost}
-                      onPreviewImage={handlePreviewImage}
-                    />
-                  )}
-                  {msg.role === 'user' ? (
-                    msg.content ? <div className="msg-user-text">{msg.content}</div> : null
-                  ) : (
-                    <MarkdownContent
-                      content={msg.content}
-                      streaming={msg.streaming}
-                      mediaResolver={resolveMediaUrl}
-                      onPreviewImage={handlePreviewImage}
-                    />
-                  )}
-                </div>
-              </div>
+              <ChatMessageRow
+                key={entry.message.id}
+                message={entry.message}
+                baseUrl={baseUrl}
+                token={token}
+                remoteHost={session.remoteHost}
+                resolveMediaUrl={resolveMediaUrl}
+                onPreviewImage={handlePreviewImage}
+                onPreviewFile={handlePreviewFile}
+              />
             );
           })
         )}
@@ -591,6 +954,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
         <div ref={bottomRef} />
       </div>
+
+      {showScrollBottom && (
+        <button
+          type="button"
+          className={`scroll-bottom-fab ${hasUnseenBelow ? 'has-new' : ''}`}
+          onClick={() => scrollToBottom(true)}
+          aria-label="回到底部"
+        >
+          <ArrowDown size={14} />
+          <span>{hasUnseenBelow ? '有新内容' : '回到底部'}</span>
+        </button>
+      )}
 
       {writerLocked && session.provider === 'codex' && (
         <div className="writer-lock-banner" role="alert">
@@ -653,6 +1028,107 @@ export const ChatView: React.FC<ChatViewProps> = ({
         onSendText={onSendText}
         onCancelTurn={onCancelTurn}
       />
+
+      {gitDrawerOpen && session.cwd && (
+        <GitChangesDrawer
+          baseUrl={baseUrl}
+          token={token}
+          cwd={session.cwd}
+          remoteHost={session.remoteHost}
+          onClose={() => setGitDrawerOpen(false)}
+        />
+      )}
+
+      {filePreview && (
+        <div
+          className="git-drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="文件只读预览"
+          onClick={() => setFilePreview(null)}
+        >
+          <div className="git-drawer-panel file-preview-panel" onClick={(e) => e.stopPropagation()}>
+            <header className="git-drawer-header">
+              <div className="git-drawer-title-group">
+                <FileText size={16} />
+                <div>
+                  <h3>{filePreview.title}</h3>
+                  <span className="git-drawer-cwd" title={filePreview.path}>
+                    {filePreview.path}
+                  </span>
+                </div>
+              </div>
+              <div className="git-drawer-actions">
+                {filePreview.data && /\.m(?:ark)?d(?:own)?$/i.test(filePreview.data.fileName) && (
+                  <button
+                    type="button"
+                    className="btn-secondary small"
+                    onClick={() =>
+                      setFilePreview((cur) => (cur ? { ...cur, rawMode: !cur.rawMode } : null))
+                    }
+                  >
+                    {filePreview.rawMode ? '渲染视图' : '源码'}
+                  </button>
+                )}
+                {filePreview.data && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(filePreview.data?.content || '');
+                        setCopiedPreview(true);
+                        setTimeout(() => setCopiedPreview(false), 1600);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    title="复制内容"
+                    aria-label="复制内容"
+                  >
+                    {copiedPreview ? <Check size={15} /> : <Copy size={15} />}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setFilePreview(null)}
+                  aria-label="关闭预览"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </header>
+            <div className="git-drawer-body file-preview-body">
+              {filePreview.loading ? (
+                <div className="git-drawer-state">
+                  <Loader2 size={18} className="spin" />
+                  <span>正在加载文件内容...</span>
+                </div>
+              ) : filePreview.error ? (
+                <div className="git-drawer-state error">{filePreview.error}</div>
+              ) : filePreview.data ? (
+                <>
+                  {filePreview.data.truncated && (
+                    <div className="git-truncated-banner">
+                      文件较大（共 {formatFileSize(filePreview.data.size)}），仅预览前 120 KB 内容
+                    </div>
+                  )}
+                  {!filePreview.rawMode && /\.m(?:ark)?d(?:own)?$/i.test(filePreview.data.fileName) ? (
+                    <div className="file-preview-md">
+                      <MarkdownContent content={filePreview.data.content} />
+                    </div>
+                  ) : (
+                    <pre className="file-preview-pre">
+                      <code>{filePreview.data.content}</code>
+                    </pre>
+                  )}
+                </>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
 
       {lightbox && (
         <div

@@ -22,6 +22,7 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
   const [baseUrl, setBaseUrl] = useState(initialUrl || window.location.origin);
   const [token, setToken] = useState('');
   const [name, setName] = useState('');
+  const isInAppWebView = /Lark|Feishu|MicroMessenger/i.test(navigator.userAgent || '');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,6 +44,15 @@ export const PairingScreen: React.FC<PairingScreenProps> = ({
         </div>
 
         {errorMessage && <div className="alert-error">{errorMessage}</div>}
+
+        {isInAppWebView && (
+          <div className="pairing-tip">
+            <ShieldCheck size={16} />
+            <span>
+              检测到应用内置浏览器（如飞书/微信）：在此配对一次即可长期记住，或点右上角 <strong>···</strong> 用系统浏览器打开以复用已有登录态。
+            </span>
+          </div>
+        )}
 
         <div className="pairing-tip">
           <ShieldCheck size={16} />

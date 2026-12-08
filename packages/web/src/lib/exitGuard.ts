@@ -6,6 +6,7 @@ export interface NavigationState {
   settingsOpen: boolean;
   confirmationOpen: boolean;
   listOverlayOpen?: boolean;
+  chatOverlayOpen?: boolean;
 }
 
 // Protect a selected host during initial connection and automatic reconnect too.
@@ -16,6 +17,7 @@ export function hasConnectionPage(hasHost: boolean, phase: string): boolean {
 export type BackAction =
   | 'cancel-confirmation'
   | 'close-settings'
+  | 'close-chat-overlay'
   | 'close-list-overlay'
   | 'show-list'
   | 'confirm-exit';
@@ -23,6 +25,7 @@ export type BackAction =
 export function backAction(state: NavigationState): BackAction | null {
   if (state.confirmationOpen) return 'cancel-confirmation';
   if (state.settingsOpen) return 'close-settings';
+  if (state.chatOverlayOpen) return 'close-chat-overlay';
   if (state.listOverlayOpen) return 'close-list-overlay';
   if (state.inChat) return 'show-list';
   return state.hasConnection ? 'confirm-exit' : null;
@@ -32,6 +35,7 @@ export function targetDepth(state: NavigationState): number {
   if (!state.hasConnection) return 0;
   let depth = 1; // Home (SessionList)
   if (state.inChat) depth += 1;
+  if (state.chatOverlayOpen) depth += 1;
   if (state.listOverlayOpen) depth += 1;
   if (state.settingsOpen) depth += 1;
   if (state.confirmationOpen) {

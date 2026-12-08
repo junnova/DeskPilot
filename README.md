@@ -4,25 +4,16 @@
 
 ## 界面预览
 
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="https://raw.githubusercontent.com/junnova/DeskPilot/main/docs/screenshots/session-list.png" alt="DeskPilot 会话列表" width="320" />
-      <br />
-      <sub>多 Agent &amp; SSH 聚合列表（模型、推理等级、实时处理状态）</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="https://raw.githubusercontent.com/junnova/DeskPilot/main/docs/screenshots/chat-view.png" alt="DeskPilot 对话与审批" width="320" />
-      <br />
-      <sub>移动端实时流式对话、图文附件与远程命令审批</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/junnova/DeskPilot/main/docs/screenshots/demo.gif" alt="DeskPilot 移动端实机演示" width="340" />
+  <br />
+  <sub>多 Agent &amp; SSH 聚合筛选 · 文件 Diff 审批 · 实时流式对话 · 会中切模型/推理等级 · 只读 Git 改动 · 快捷指令</sub>
+</p>
 
 ## 核心特性
 
 - **一码直连，零装包体验**：电脑启动 `deskpilot` 后终端直接打印二维码；手机相机扫码打开即用（支持添加到主屏幕作为 PWA），首次配对后自动持久化令牌，下次打开秒连。
-- **多 Agent + SSH 远端统一聚合**：单进程多 Adapter 架构，支持「最近会话」与「项目分组」双视图及动态模型/推理等级（如 `Low / Medium / High / XHigh / Max`）展示与新建切换，同时桥接本机与免密 SSH 远端主机上的：
+- **多 Agent + SSH 远端统一聚合**：单进程多 Adapter 架构，支持「最近会话 / 项目分组」双视图、「全部 / 运行中 / 待审批 / 已置顶」状态筛选与会话置顶，以及**会中动态切换模型、推理等级（`Low / Medium / High / XHigh / Max`）与 Claude 权限模式**，同时桥接本机与免密 SSH 远端主机上的：
   - **Antigravity**（复用本机 Google / Antigravity 订阅账号，无需 API Key；聚合本机与 SSH 远端 Antigravity 桌面端及 `agy` CLI 会话，读取摘要标题与实时运行状态，支持流式续聊）
   - **Codex**（原生 `codex app-server` v2 JSON-RPC 双向流式通信，聚合本机与 SSH 远端 Codex 会话，支持实时命令审批、文件修改审批与提问交互）
   - **Claude Code**（自动发现 `~/.claude/projects` 本地会话，支持 `--output-format stream-json` 实时流式续聊与中断）
@@ -34,7 +25,12 @@
 - **灵活语音输入（系统键盘语音 + 可选云端 ASR）**：
   - 默认推荐直接使用手机输入法自带语音（iOS / Android 全机型零兼容问题，中英混说与技术术语更准）。
   - 在电脑端配置 `OPENAI_API_KEY` 或 `GEMINI_API_KEY` 后，输入框自动解锁应用内 🎤 录音按钮（Whisper / Gemini 音频转写），并支持 **「预览后发 / 说完直发」** 与 **语音口令控制**（如「停止任务」「新建 Codex 会话」「切换到 xxx」「刷新列表」）。
-- **任务生命周期归电脑**：手机锁屏、切后台或断网不会中断电脑上的 Agent；重连后自动拉取最新历史和状态，并在任务完成或等待审批时触发提醒。
+- **代码 Diff 审批 + 只读 Git 改动抽屉 + 文本附件预览**：
+  - Codex 文件修改审批卡片与工具调用步骤直接渲染红删绿增 Unified Diff，拒绝盲批；聊天页顶栏支持一键打开只读 **「Git 改动」抽屉**（支持本机与 SSH 远端随时查看分支状态与单文件 Diff）。
+  - 输入区支持按会话隔离草稿与可收起 ⚡ 快捷 Prompt 胶囊，点击 Markdown / 日志 / 代码文件附件可在手机端弹窗只读预览。
+- **离屏推送提醒 + 隧道自愈 + 后台守护**：
+  - 手机锁屏或切后台不会中断电脑上的 Agent；支持在设置页可视化配置 **Bark / ntfy / 飞书 / Telegram / Webhook** 离屏推送（内置 15 分钟单次有效安全跳转票据，即使在飞书内置浏览器也能免输 Token 一键直达目标会话）。
+  - 公网隧道内置运行期断线自动重连；支持 `deskpilot daemon start / stop / status / install` 静默后台运行与跨平台开机自启。
 
 ## 快速开始
 

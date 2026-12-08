@@ -10,6 +10,7 @@ import {
   Send,
   Square,
   X,
+  Zap,
 } from 'lucide-react';
 import type { MessageAttachment } from '@deskpilot/protocol';
 import {
@@ -24,6 +25,89 @@ import {
   startCloudAudioCapture,
   type VoiceSessionHandle,
 } from '../lib/voice';
+
+const DRAFTS_STORAGE_KEY = 'deskpilot.drafts.v1';
+const QUICK_BAR_STORAGE_KEY = 'deskpilot.quickPromptsOpen.v1';
+const MAX_SAVED_DRAFTS = 30;
+
+interface QuickPromptPreset {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
+const DEFAULT_QUICK_PROMPTS: QuickPromptPreset[] = [
+  {
+    id: 'run-tests',
+    label: '跑测试',
+    prompt: '请运行项目测试和类型检查，确认当前改动全部通过。',
+  },
+  {
+    id: 'summary',
+    label: '总结改动',
+    prompt: '请简洁总结刚才修改了哪些文件、核心改动点以及是否还有待确认事项。',
+  },
+  {
+    id: 'git-check',
+    label: '检查 git diff',
+    prompt: '请检查当前 git status 和 git diff，确认没有遗留调试代码或意外改动。',
+  },
+  {
+    id: 'plan-first',
+    label: '先给方案',
+    prompt: '先分析问题并给出修改方案，等我确认后再动手改代码。',
+  },
+  {
+    id: 'continue',
+    label: '继续下一步',
+    prompt: '继续执行下一步。',
+  },
+];
+
+function readDraftMap(): Record<string, { text: string; updatedAt: number }> {
+  try {
+    const raw = localStorage.getItem(DRAFTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, { text: string; updatedAt: number }>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function loadSessionDraft(sessionId: string): string {
+  const map = readDraftMap();
+  return typeof map[sessionId]?.text === 'string' ? map[sessionId].text : '';
+}
+
+function persistSessionDraft(sessionId: string, value: string): void {
+  try {
+    const map = readDraftMap();
+    if (!value.trim()) {
+      delete map[sessionId];
+    } else {
+      map[sessionId] = { text: value, updatedAt: Date.now() };
+      const entries = Object.entries(map);
+      if (entries.length > MAX_SAVED_DRAFTS) {
+        entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+        const trimmed = Object.fromEntries(entries.slice(0, MAX_SAVED_DRAFTS));
+        localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(trimmed));
+        return;
+      }
+    }
+    localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadQuickBarOpen(): boolean {
+  try {
+    return localStorage.getItem(QUICK_BAR_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 interface PendingAttachmentItem {
   localId: string;
@@ -67,7 +151,8 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
   onSendText,
   onCancelTurn,
 }) => {
-  const [text, setText] = useState('');
+  const [text, setText] = useState(() => loadSessionDraft(sessionId));
+  const [quickPromptsOpen, setQuickPromptsOpen] = useState<boolean>(() => loadQuickBarOpen());
   const [recording, setRecording] = useState(false);
   const [interimText, setInterimText] = useState('');
   const [voiceError, setVoiceError] = useState<string | null>(null);
@@ -108,10 +193,49 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
     setUploadError(null);
   };
 
+  const syncTextareaHeight = (el: HTMLTextAreaElement | null) => {
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  };
+
+  const updateDraftText = (next: string) => {
+    setText(next);
+    persistSessionDraft(sessionId, next);
+  };
+
   useEffect(() => {
+    const restored = loadSessionDraft(sessionId);
+    setText(restored);
     clearAllPending();
     setAttachMenuOpen(false);
+    requestAnimationFrame(() => syncTextareaHeight(textareaRef.current));
   }, [sessionId]);
+
+  const toggleQuickPrompts = () => {
+    setQuickPromptsOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(QUICK_BAR_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const applyQuickPrompt = (prompt: string) => {
+    const next = text.trim() ? `${text.trimEnd()}\n${prompt}` : prompt;
+    updateDraftText(next);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        syncTextareaHeight(el);
+        el.focus();
+        el.setSelectionRange(next.length, next.length);
+      }
+    });
+  };
 
   useEffect(() => {
     if (!attachMenuOpen) return;
@@ -238,7 +362,7 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
       false,
       readyAttachments.length > 0 ? readyAttachments : undefined,
     );
-    setText('');
+    updateDraftText('');
     clearAllPending();
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
@@ -258,8 +382,12 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
       );
       if (readyAttachments.length > 0) clearAllPending();
     } else {
-      setText((prev) => (prev ? `${prev} ${trimmed}` : trimmed));
-      textareaRef.current?.focus();
+      const next = text ? `${text} ${trimmed}` : trimmed;
+      updateDraftText(next);
+      requestAnimationFrame(() => {
+        syncTextareaHeight(textareaRef.current);
+        textareaRef.current?.focus();
+      });
     }
   };
 
@@ -405,6 +533,23 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
         }}
       />
 
+      {quickPromptsOpen && (
+        <div className="quick-prompts-bar" role="region" aria-label="快捷指令">
+          {DEFAULT_QUICK_PROMPTS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="quick-prompt-chip"
+              disabled={disabled}
+              onClick={() => applyQuickPrompt(item.prompt)}
+              title={item.prompt}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="composer-row">
         <div className="attach-menu-anchor" ref={attachMenuRef}>
           <button
@@ -459,6 +604,18 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
           )}
         </div>
 
+        <button
+          type="button"
+          className={`attach-btn quick-trigger-btn ${quickPromptsOpen ? 'active' : ''}`}
+          onClick={toggleQuickPrompts}
+          disabled={disabled}
+          aria-label={quickPromptsOpen ? '收起快捷指令' : '展开快捷指令'}
+          aria-expanded={quickPromptsOpen}
+          title={quickPromptsOpen ? '收起快捷指令' : '快捷指令'}
+        >
+          <Zap size={17} />
+        </button>
+
         {showMicButton && (
           <button
             type="button"
@@ -478,9 +635,8 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
           value={text}
           disabled={disabled}
           onChange={(e) => {
-            setText(e.target.value);
-            e.target.style.height = 'auto';
-            e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
+            updateDraftText(e.target.value);
+            syncTextareaHeight(e.target);
           }}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}

@@ -1,5 +1,6 @@
 import type {
   ChatMessage,
+  ClaudePermissionMode,
   InteractionReply,
   InteractionRequest,
   MessageAttachment,
@@ -57,6 +58,15 @@ export type ClientMessage =
       sessionId: string;
       prompt?: string;
       attachments?: MessageAttachment[];
+    }
+  | {
+      type: 'session.update';
+      requestId?: string;
+      provider: ProviderId;
+      sessionId: string;
+      model?: string;
+      reasoningEffort?: string;
+      permissionMode?: ClaudePermissionMode;
     }
   | {
       type: 'prompt.send';

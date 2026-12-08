@@ -14,6 +14,62 @@ export const MAX_ATTACHMENTS_PER_MESSAGE = 5;
 export const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 export const MAX_FILE_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB
 export const MAX_MEDIA_PREVIEW_BYTES = 20 * 1024 * 1024; // 20 MB
+export const MAX_TEXT_PREVIEW_BYTES = 120 * 1024; // 120 KB
+export const DEFAULT_UPLOAD_RETENTION_DAYS = 14;
+
+const PREVIEWABLE_TEXT_EXTS = new Set([
+  '.md',
+  '.markdown',
+  '.txt',
+  '.log',
+  '.json',
+  '.jsonl',
+  '.yaml',
+  '.yml',
+  '.toml',
+  '.ini',
+  '.cfg',
+  '.conf',
+  '.csv',
+  '.tsv',
+  '.xml',
+  '.html',
+  '.htm',
+  '.css',
+  '.scss',
+  '.less',
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+  '.ts',
+  '.tsx',
+  '.py',
+  '.rb',
+  '.go',
+  '.rs',
+  '.java',
+  '.kt',
+  '.swift',
+  '.c',
+  '.h',
+  '.cc',
+  '.cpp',
+  '.hpp',
+  '.cs',
+  '.php',
+  '.sh',
+  '.bash',
+  '.zsh',
+  '.ps1',
+  '.bat',
+  '.cmd',
+  '.sql',
+  '.diff',
+  '.patch',
+  '.dockerfile',
+  '.gitignore',
+]);
 
 /** Image formats natively accepted by multimodal vision endpoints (including Codex localImage). */
 export const VISION_IMAGE_MIME_TYPES = new Set([
@@ -94,6 +150,34 @@ export function isVisionImageAttachment(mimeType: string, fileName?: string): bo
 export function isPreviewableImagePath(filePath: string): boolean {
   const ext = path.extname(filePath).toLowerCase();
   return ext in PREVIEW_IMAGE_EXT_TO_MIME;
+}
+
+export function isPreviewableTextPath(filePath: string): boolean {
+  const base = path.basename(filePath).toLowerCase();
+  // Never expose private keys or raw .env secret files via preview
+  if (
+    base === '.env' ||
+    (base.startsWith('.env.') && !base.endsWith('.example') && !base.endsWith('.sample')) ||
+    base === 'id_rsa' ||
+    base === 'id_ed25519' ||
+    base.endsWith('.pem') ||
+    base.endsWith('.key')
+  ) {
+    return false;
+  }
+  const ext = path.extname(base);
+  if (PREVIEWABLE_TEXT_EXTS.has(ext)) return true;
+  if (
+    base === 'dockerfile' ||
+    base === 'makefile' ||
+    base === 'readme' ||
+    base === 'license' ||
+    base === '.env.example' ||
+    base === '.env.sample'
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function sanitizeUploadFileName(rawName: string): string {
@@ -500,4 +584,238 @@ export function getAttachmentUploadDirs(attachments: MessageAttachment[] | undef
     }
   }
   return Array.from(dirs);
+}
+
+export interface TextFilePreviewResult {
+  path: string;
+  fileName: string;
+  content: string;
+  size: number;
+  truncated: boolean;
+}
+
+export async function readTextFilePreview(
+  options: ReadMediaOptions,
+): Promise<TextFilePreviewResult> {
+  const normalized = normalizeMediaPath(options.rawPath);
+  if (!normalized) {
+    throw new MediaError(400, '无效的文件路径');
+  }
+  if (!isPreviewableTextPath(normalized)) {
+    throw new MediaError(403, '该文件类型不支持文本只读预览');
+  }
+
+  const fileName = path.basename(normalized);
+  const remoteHost = options.remoteHost?.trim() || undefined;
+
+  if (remoteHost) {
+    const spec = resolveAllowedSshHost(remoteHost, options.extraSshHosts);
+    if (!spec) {
+      throw new MediaError(403, `未识别的 SSH 远端主机: ${remoteHost}`);
+    }
+    const sshBin = resolveCliBinary('ssh');
+    if (!sshBin) {
+      throw new MediaError(500, '本机未找到 ssh 命令');
+    }
+    const limitPlusOne = MAX_TEXT_PREVIEW_BYTES + 1;
+    const remoteCmd = `p=${shellQuotePosix(normalized)}; if [ ! -f "$p" ]; then exit 44; fi; head -c ${limitPlusOne} -- "$p"`;
+    const buffer = await new Promise<Buffer>((resolve, reject) => {
+      const child = spawnResolvedCli(sshBin, buildSshArgs(spec, remoteCmd), {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const chunks: Buffer[] = [];
+      let total = 0;
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+        reject(new MediaError(504, '读取远端文本文件超时'));
+      }, 15_000);
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        if (total <= limitPlusOne) {
+          chunks.push(chunk);
+          total += chunk.length;
+        }
+      });
+      child.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new MediaError(502, `读取远端文件失败: ${err.message}`));
+      });
+      child.on('close', (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (code === 44) {
+          reject(new MediaError(404, '远端文件不存在'));
+          return;
+        }
+        if (code !== 0) {
+          reject(new MediaError(502, `读取远端文件失败 (exit ${code})`));
+          return;
+        }
+        resolve(Buffer.concat(chunks));
+      });
+    });
+
+    const truncated = buffer.length > MAX_TEXT_PREVIEW_BYTES;
+    const slice = truncated ? buffer.subarray(0, MAX_TEXT_PREVIEW_BYTES) : buffer;
+    if (slice.includes(0)) {
+      throw new MediaError(415, '检测到二进制内容，不支持文本预览');
+    }
+    return {
+      path: normalized,
+      fileName,
+      content: slice.toString('utf8'),
+      size: slice.length,
+      truncated,
+    };
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.stat(normalized);
+  } catch {
+    throw new MediaError(404, '文件不存在');
+  }
+  if (!stat.isFile()) {
+    throw new MediaError(404, '目标不是文件');
+  }
+
+  const readLen = Math.min(stat.size, MAX_TEXT_PREVIEW_BYTES);
+  const handle = await fs.promises.open(normalized, 'r');
+  try {
+    const buf = Buffer.alloc(readLen);
+    const { bytesRead } = await handle.read(buf, 0, readLen, 0);
+    const slice = buf.subarray(0, bytesRead);
+    if (slice.includes(0)) {
+      throw new MediaError(415, '检测到二进制内容，不支持文本预览');
+    }
+    return {
+      path: normalized,
+      fileName,
+      content: slice.toString('utf8'),
+      size: stat.size,
+      truncated: stat.size > MAX_TEXT_PREVIEW_BYTES,
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
+export interface UploadsCleanupResult {
+  deletedFiles: number;
+  freedBytes: number;
+  remainingFiles: number;
+  remainingBytes: number;
+}
+
+export function getUploadsRootDir(): string {
+  return path.join(os.homedir(), '.deskpilot', 'uploads');
+}
+
+export async function getUploadsStats(baseDir = getUploadsRootDir()): Promise<{
+  fileCount: number;
+  totalBytes: number;
+}> {
+  if (!fs.existsSync(baseDir)) {
+    return { fileCount: 0, totalBytes: 0 };
+  }
+  let fileCount = 0;
+  let totalBytes = 0;
+
+  const walk = async (dir: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile()) {
+        try {
+          const st = await fs.promises.stat(full);
+          fileCount += 1;
+          totalBytes += st.size;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+  await walk(baseDir);
+  return { fileCount, totalBytes };
+}
+
+export async function cleanupExpiredUploads(options?: {
+  maxAgeDays?: number;
+  baseDir?: string;
+  nowMs?: number;
+}): Promise<UploadsCleanupResult> {
+  const baseDir = options?.baseDir || getUploadsRootDir();
+  const maxAgeDays = options?.maxAgeDays ?? DEFAULT_UPLOAD_RETENTION_DAYS;
+  const nowMs = options?.nowMs ?? Date.now();
+  const cutoffMs = maxAgeDays <= 0 ? Number.POSITIVE_INFINITY : nowMs - maxAgeDays * 86_400_000;
+
+  if (!fs.existsSync(baseDir)) {
+    return { deletedFiles: 0, freedBytes: 0, remainingFiles: 0, remainingBytes: 0 };
+  }
+
+  let deletedFiles = 0;
+  let freedBytes = 0;
+  let remainingFiles = 0;
+  let remainingBytes = 0;
+
+  const walk = async (dir: string, isRoot: boolean): Promise<boolean> => {
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    let hasRemaining = false;
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        const subHas = await walk(full, false);
+        if (subHas) hasRemaining = true;
+      } else if (entry.isFile()) {
+        try {
+          const st = await fs.promises.stat(full);
+          if (st.mtimeMs < cutoffMs) {
+            await fs.promises.unlink(full);
+            deletedFiles += 1;
+            freedBytes += st.size;
+          } else {
+            remainingFiles += 1;
+            remainingBytes += st.size;
+            hasRemaining = true;
+          }
+        } catch {
+          // ignore individual unlink/stat failures
+        }
+      }
+    }
+    if (!isRoot && !hasRemaining) {
+      try {
+        await fs.promises.rmdir(dir);
+      } catch {
+        // ignore if non-empty
+      }
+    }
+    return hasRemaining;
+  };
+
+  await walk(baseDir, true);
+  return { deletedFiles, freedBytes, remainingFiles, remainingBytes };
 }

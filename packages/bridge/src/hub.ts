@@ -5,9 +5,11 @@ import type {
   ProviderId,
   ProviderStatus,
   ServerMessage,
+  ServerNotificationKind,
   SessionSummary,
 } from '@deskpilot/protocol';
 import type { AdapterEvents, AgentAdapter } from './adapters/types.js';
+import { timingSafeTokenEqual as constantTimeTokenEqual } from './security.js';
 
 const PROTOCOL_VERSION = 1 as const;
 
@@ -32,6 +34,15 @@ export interface ClientSink {
   close(code?: number, reason?: string): void;
 }
 
+export interface ExternalNotifyEvent {
+  kind: ServerNotificationKind;
+  provider: ProviderId;
+  sessionId: string;
+  title: string;
+  body: string;
+  hasActiveClients: boolean;
+}
+
 export interface SessionHubOptions {
   token: string;
   hostName: string;
@@ -39,6 +50,8 @@ export interface SessionHubOptions {
   adapters: AgentAdapter[];
   /** Periodic session-list diff interval in ms while >=1 client is connected. Default 12000; 0 disables. */
   sessionSyncIntervalMs?: number;
+  /** Optional hook invoked whenever an adapter emits a task/approval notification. */
+  onExternalNotify?: (event: ExternalNotifyEvent) => void;
 }
 
 export class SessionHub {
@@ -48,6 +61,7 @@ export class SessionHub {
   private readonly hostName: string;
   private readonly defaultCwd: string;
   private readonly sessionSyncIntervalMs: number;
+  private readonly onExternalNotify?: (event: ExternalNotifyEvent) => void;
   private syncTimer: NodeJS.Timeout | null = null;
   private syncInFlight = false;
   private lastListLimit = 150;
@@ -58,6 +72,7 @@ export class SessionHub {
     this.hostName = options.hostName;
     this.defaultCwd = options.defaultCwd;
     this.sessionSyncIntervalMs = options.sessionSyncIntervalMs ?? 12_000;
+    this.onExternalNotify = options.onExternalNotify;
     for (const adapter of options.adapters) {
       this.adapters.set(adapter.id, adapter);
     }
@@ -129,6 +144,14 @@ export class SessionHub {
           title,
           body,
           createdAt: Date.now(),
+        });
+        this.onExternalNotify?.({
+          kind,
+          provider,
+          sessionId,
+          title,
+          body,
+          hasActiveClients: this.hasAuthenticatedClients(),
         });
       },
     };
@@ -352,6 +375,27 @@ export class SessionHub {
           });
           break;
         }
+        case 'session.update': {
+          const adapter = this.requireAdapter(msg.provider);
+          if (!adapter.updateSessionSettings) {
+            throw new Error(`Provider "${msg.provider}" 不支持会中切换模型或模式配置。`);
+          }
+          const session = await adapter.updateSessionSettings(msg.sessionId, {
+            model: msg.model,
+            reasoningEffort: msg.reasoningEffort,
+            permissionMode: msg.permissionMode,
+          });
+          this.broadcast({
+            type: 'session.updated',
+            session,
+          });
+          client.send({
+            type: 'ack',
+            requestId: msg.requestId,
+            ok: true,
+          });
+          break;
+        }
         case 'prompt.send': {
           const adapter = this.requireAdapter(msg.provider);
           this.subscribeClient(client, msg.provider, msg.sessionId);
@@ -492,11 +536,6 @@ export class SessionHub {
   }
 
   private timingSafeTokenEqual(input: string): boolean {
-    if (!input || input.length !== this.token.length) return false;
-    let diff = 0;
-    for (let i = 0; i < input.length; i++) {
-      diff |= input.charCodeAt(i) ^ this.token.charCodeAt(i);
-    }
-    return diff === 0;
+    return constantTimeTokenEqual(input, this.token);
   }
 }

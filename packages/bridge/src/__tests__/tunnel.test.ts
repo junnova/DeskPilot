@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeTunnelBackoffMs,
   extractTunnelUrl,
   formatTunnelFailureAdvice,
   resolveAutoTunnelOrder,
+  startSupervisedTunnel,
+  type TunnelHandle,
 } from '../tunnel.js';
 import {
   isValidTunnelHostname,
@@ -111,5 +114,71 @@ describe('tunnel auto order and failure advice', () => {
     });
     expect(tips.some((t) => t.includes('Cloudflare 隧道暂不可达'))).toBe(true);
     expect(tips.some((t) => t.includes('brew install cloudflared'))).toBe(false);
+  });
+});
+
+describe('tunnel watchdog supervision', () => {
+  it('computes exponential backoff with cap', () => {
+    expect(computeTunnelBackoffMs(0, 3000, 30000)).toBe(3000);
+    expect(computeTunnelBackoffMs(1, 3000, 30000)).toBe(6000);
+    expect(computeTunnelBackoffMs(2, 3000, 30000)).toBe(12000);
+    expect(computeTunnelBackoffMs(5, 3000, 30000)).toBe(30000);
+  });
+
+  it('auto-reconnects after unexpected exit and retries past transient failures', async () => {
+    const triggers: Array<(reason: string) => void> = [];
+    let callCount = 0;
+
+    const launchFn = async (): Promise<TunnelHandle> => {
+      callCount += 1;
+      if (callCount === 2) {
+        throw new Error('temporary network unreachable');
+      }
+      const url = callCount === 1 ? 'https://first.trycloudflare.com' : 'https://second.trycloudflare.com';
+      return {
+        provider: 'cloudflare',
+        publicUrl: url,
+        onUnexpectedExit(cb) {
+          triggers.push(cb);
+        },
+        async close() {},
+      };
+    };
+
+    let reconnectedUrl = '';
+    let urlChanged = false;
+    let retryFailCount = 0;
+    let disconnectCount = 0;
+
+    const supervised = await startSupervisedTunnel({
+      requested: 'cloudflare',
+      port: 3890,
+      baseBackoffMs: 15,
+      maxBackoffMs: 40,
+      launchFn,
+      onDisconnected: () => {
+        disconnectCount += 1;
+      },
+      onRetryFailed: () => {
+        retryFailCount += 1;
+      },
+      onReconnected: (info) => {
+        reconnectedUrl = info.publicUrl;
+        urlChanged = info.urlChanged;
+      },
+    });
+
+    expect(supervised.publicUrl).toBe('https://first.trycloudflare.com');
+    triggers[0]('connection dropped');
+
+    await new Promise((resolve) => setTimeout(resolve, 140));
+
+    expect(disconnectCount).toBe(1);
+    expect(retryFailCount).toBe(1);
+    expect(reconnectedUrl).toBe('https://second.trycloudflare.com');
+    expect(urlChanged).toBe(true);
+    expect(supervised.publicUrl).toBe('https://second.trycloudflare.com');
+
+    await supervised.close();
   });
 });

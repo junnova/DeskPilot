@@ -8,6 +8,7 @@ import {
   FolderKanban,
   FolderOpen,
   Menu,
+  Pin,
   Plus,
   RefreshCw,
   Search,
@@ -50,6 +51,29 @@ interface SessionListProps {
   onOpenSettings: () => void;
   onOverlayOpenChange?: (open: boolean) => void;
   closeOverlayRef?: React.MutableRefObject<(() => void) | null>;
+}
+
+type StatusFilter = 'all' | 'active' | 'waiting' | 'pinned';
+
+const PINNED_STORAGE_KEY = 'deskpilot.pinnedSessions.v1';
+
+function loadPinnedSessionKeys(): string[] {
+  try {
+    const raw = localStorage.getItem(PINNED_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePinnedSessionKeys(keys: string[]): void {
+  try {
+    localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(keys.slice(0, 60)));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 interface ProjectGroup {
@@ -235,6 +259,8 @@ export const SessionList: React.FC<SessionListProps> = ({
   closeOverlayRef,
 }) => {
   const [filterProvider, setFilterProvider] = useState<ProviderId | 'all'>('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [pinnedKeys, setPinnedKeys] = useState<string[]>(() => loadPinnedSessionKeys());
   const [search, setSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -464,10 +490,47 @@ export const SessionList: React.FC<SessionListProps> = ({
     setCreating(false);
   };
 
+  const pinnedKeySet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
+
+  const togglePinSession = (key: string) => {
+    setPinnedKeys((prev) => {
+      const exists = prev.includes(key);
+      const next = exists ? prev.filter((k) => k !== key) : [key, ...prev];
+      savePinnedSessionKeys(next);
+      return next;
+    });
+  };
+
+  const providerScopedSessions = useMemo(() => {
+    if (filterProvider === 'all') return sessions;
+    return sessions.filter((s) => s.provider === filterProvider);
+  }, [sessions, filterProvider]);
+
+  const statusCounts = useMemo(() => {
+    let active = 0;
+    let waiting = 0;
+    let pinned = 0;
+    for (const s of providerScopedSessions) {
+      if (s.status === 'running') active += 1;
+      if (s.status === 'waiting_approval' || s.status === 'waiting_input') waiting += 1;
+      if (pinnedKeySet.has(`${s.provider}:${s.id}`)) pinned += 1;
+    }
+    return { active, waiting, pinned };
+  }, [providerScopedSessions, pinnedKeySet]);
+
   const filteredSessions = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return sessions.filter((s) => {
-      if (filterProvider !== 'all' && s.provider !== filterProvider) return false;
+    return providerScopedSessions.filter((s) => {
+      const key = `${s.provider}:${s.id}`;
+      if (statusFilter === 'active' && s.status !== 'running') return false;
+      if (
+        statusFilter === 'waiting' &&
+        s.status !== 'waiting_approval' &&
+        s.status !== 'waiting_input'
+      ) {
+        return false;
+      }
+      if (statusFilter === 'pinned' && !pinnedKeySet.has(key)) return false;
       if (!q) return true;
       return (
         s.title.toLowerCase().includes(q) ||
@@ -477,21 +540,29 @@ export const SessionList: React.FC<SessionListProps> = ({
         providerBadgeLabel(s.provider).toLowerCase().includes(q)
       );
     });
-  }, [sessions, filterProvider, search]);
+  }, [providerScopedSessions, statusFilter, pinnedKeySet, search]);
 
-  // Recent mode: all filtered sessions sorted by urgent status first, then updatedAt desc
+  // Recent mode: waiting approval/input first, then pinned, then running, then updatedAt desc
   const recentOrderedSessions = useMemo(() => {
-    const urgencyRank = (s: SessionSummary): number => {
-      if (s.status === 'waiting_approval' || s.status === 'waiting_input') return 2;
+    const priorityRank = (s: SessionSummary): number => {
+      if (s.status === 'waiting_approval' || s.status === 'waiting_input') return 3;
+      if (pinnedKeySet.has(`${s.provider}:${s.id}`)) return 2;
       if (s.status === 'running') return 1;
       return 0;
     };
     return [...filteredSessions].sort((a, b) => {
-      const rankDiff = urgencyRank(b) - urgencyRank(a);
+      const rankDiff = priorityRank(b) - priorityRank(a);
       if (rankDiff !== 0) return rankDiff;
       return b.updatedAt - a.updatedAt;
     });
-  }, [filteredSessions]);
+  }, [filteredSessions, pinnedKeySet]);
+
+  const pinnedHighlightSessions = useMemo(() => {
+    if (groupMode !== 'project' || statusFilter !== 'all' || search.trim()) return [];
+    return filteredSessions
+      .filter((s) => pinnedKeySet.has(`${s.provider}:${s.id}`))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [groupMode, statusFilter, search, filteredSessions, pinnedKeySet]);
 
   const projectGroups = useMemo<ProjectGroup[]>(() => {
     const map = new Map<string, ProjectGroup>();
@@ -536,7 +607,7 @@ export const SessionList: React.FC<SessionListProps> = ({
   }, [filteredSessions]);
 
   const isGroupExpanded = (group: ProjectGroup): boolean => {
-    if (search.trim()) return true;
+    if (search.trim() || statusFilter !== 'all') return true;
     if (expandedGroups[group.key] !== undefined) {
       return expandedGroups[group.key];
     }
@@ -577,19 +648,27 @@ export const SessionList: React.FC<SessionListProps> = ({
   const renderSessionCard = (session: SessionSummary, inGroup = false) => {
     const key = `${session.provider}:${session.id}`;
     const isSelected = key === activeKey;
+    const isPinned = pinnedKeySet.has(key);
     const isRunning = session.status === 'running';
     const isUrgent =
       session.status === 'waiting_approval' || session.status === 'waiting_input';
     const { modelLabel, effortLabel } = formatModelMeta(session.model, session.reasoningEffort);
 
     return (
-      <button
-        key={key}
-        type="button"
-        className={`session-item ${isSelected ? 'selected' : ''} ${isRunning ? 'running' : ''} ${
-          isUrgent ? 'urgent' : ''
-        }`}
+      <div
+        key={inGroup ? `group-${key}` : key}
+        role="button"
+        tabIndex={0}
+        className={`session-item ${isSelected ? 'selected' : ''} ${isPinned ? 'pinned' : ''} ${
+          isRunning ? 'running' : ''
+        } ${isUrgent ? 'urgent' : ''}`}
         onClick={() => onSelectSession(session)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onSelectSession(session);
+          }
+        }}
       >
         <div className="session-item-top">
           <div className="session-item-badges">
@@ -601,29 +680,44 @@ export const SessionList: React.FC<SessionListProps> = ({
               <span className="session-project-inline">{folderBasename(session.cwd)}</span>
             )}
           </div>
-          {session.status === 'idle' ? (
-            <span className="session-time">{formatRelativeTime(session.updatedAt)}</span>
-          ) : (
-            <span className={`status-chip status-${session.status}`}>
-              {session.status === 'running' && (
-                <>
-                  <span className="running-wave" aria-hidden="true">
-                    <i />
-                    <i />
-                    <i />
-                  </span>
-                  <span>处理中</span>
-                </>
-              )}
-              {session.status === 'waiting_approval' && (
-                <>
-                  <ShieldAlert size={11} /> 等你审批
-                </>
-              )}
-              {session.status === 'waiting_input' && '等你回答'}
-              {session.status === 'error' && '出错'}
-            </span>
-          )}
+          <div className="session-item-right">
+            {session.status === 'idle' ? (
+              <span className="session-time">{formatRelativeTime(session.updatedAt)}</span>
+            ) : (
+              <span className={`status-chip status-${session.status}`}>
+                {session.status === 'running' && (
+                  <>
+                    <span className="running-wave" aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    <span>处理中</span>
+                  </>
+                )}
+                {session.status === 'waiting_approval' && (
+                  <>
+                    <ShieldAlert size={11} /> 等你审批
+                  </>
+                )}
+                {session.status === 'waiting_input' && '等你回答'}
+                {session.status === 'error' && '出错'}
+              </span>
+            )}
+            <button
+              type="button"
+              className={`session-pin-btn ${isPinned ? 'active' : ''}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                togglePinSession(key);
+              }}
+              title={isPinned ? '取消置顶' : '置顶会话'}
+              aria-label={isPinned ? '取消置顶' : '置顶会话'}
+              aria-pressed={isPinned}
+            >
+              <Pin size={12} />
+            </button>
+          </div>
         </div>
         <div className="session-title">{session.title}</div>
         {(modelLabel || effortLabel) && (
@@ -633,7 +727,7 @@ export const SessionList: React.FC<SessionListProps> = ({
             {effortLabel && <span className="effort-chip">{effortLabel}</span>}
           </div>
         )}
-      </button>
+      </div>
     );
   };
 
@@ -710,7 +804,9 @@ export const SessionList: React.FC<SessionListProps> = ({
                 <div className="header-channel-title-row">
                   <strong>{activeChannelName}</strong>
                   <span className="header-channel-count">
-                    {search.trim() ? filteredSessions.length : activeChannelTotal}
+                    {search.trim() || statusFilter !== 'all'
+                      ? filteredSessions.length
+                      : activeChannelTotal}
                   </span>
                 </div>
                 <span className="header-channel-sub">{headerSubtitle}</span>
@@ -788,6 +884,57 @@ export const SessionList: React.FC<SessionListProps> = ({
         )}
       </header>
 
+      {(providerScopedSessions.length > 0 || statusFilter !== 'all') && (
+        <div className="status-filter-strip" role="tablist" aria-label="按会话状态筛选">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === 'all'}
+            className={`status-filter-pill ${statusFilter === 'all' ? 'active' : ''}`}
+            onClick={() => setStatusFilter('all')}
+          >
+            <span>全部</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === 'active'}
+            className={`status-filter-pill ${statusFilter === 'active' ? 'active' : ''}`}
+            onClick={() => setStatusFilter('active')}
+          >
+            <span>运行中</span>
+            {statusCounts.active > 0 && (
+              <span className="filter-pill-badge running">{statusCounts.active}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === 'waiting'}
+            className={`status-filter-pill ${statusFilter === 'waiting' ? 'active' : ''}`}
+            onClick={() => setStatusFilter('waiting')}
+          >
+            <span>待审批</span>
+            {statusCounts.waiting > 0 && (
+              <span className="filter-pill-badge waiting">{statusCounts.waiting}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === 'pinned'}
+            className={`status-filter-pill ${statusFilter === 'pinned' ? 'active' : ''}`}
+            onClick={() => setStatusFilter('pinned')}
+          >
+            <Pin size={11} />
+            <span>已置顶</span>
+            {statusCounts.pinned > 0 && (
+              <span className="filter-pill-badge">{statusCounts.pinned}</span>
+            )}
+          </button>
+        </div>
+      )}
+
       <div className="session-scroll" ref={scrollRef}>
         <div
           className={`ptr-indicator ${isPulling ? 'pulling' : ''} ${refreshing ? 'refreshing' : ''} ${
@@ -825,9 +972,15 @@ export const SessionList: React.FC<SessionListProps> = ({
               {filterProvider !== 'all' &&
               !providers.find((p) => p.id === filterProvider)?.available
                 ? providers.find((p) => p.id === filterProvider)?.reason || '该 Agent 未安装'
-                : search.trim()
-                  ? '没有匹配当前关键词的项目或会话'
-                  : '暂无会话，点击左上角菜单中的「新建远程 Agent 会话」开始任务'}
+                : statusFilter === 'active'
+                  ? '当前没有正在运行中的会话'
+                  : statusFilter === 'waiting'
+                    ? '当前没有等待审批或回答的会话'
+                    : statusFilter === 'pinned'
+                      ? '暂无置顶会话，点击任意会话右上角的图钉即可置顶'
+                      : search.trim()
+                        ? '没有匹配当前关键词的项目或会话'
+                        : '暂无会话，点击左上角菜单中的「新建远程 Agent 会话」开始任务'}
             </p>
           </div>
         ) : groupMode === 'recent' ? (
@@ -836,6 +989,18 @@ export const SessionList: React.FC<SessionListProps> = ({
           </div>
         ) : (
           <div className="project-groups-list">
+            {pinnedHighlightSessions.length > 0 && (
+              <div className="pinned-section">
+                <div className="pinned-section-head">
+                  <Pin size={12} />
+                  <span>置顶会话</span>
+                  <span className="project-count">{pinnedHighlightSessions.length}</span>
+                </div>
+                <div className="pinned-section-list">
+                  {pinnedHighlightSessions.map((session) => renderSessionCard(session, false))}
+                </div>
+              </div>
+            )}
             {projectGroups.map((group) => {
                 const expanded = isGroupExpanded(group);
                 return (

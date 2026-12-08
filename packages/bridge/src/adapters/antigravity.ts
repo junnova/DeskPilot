@@ -521,6 +521,10 @@ export class AntigravityAdapter implements AgentAdapter {
   private readonly extraSshHosts: string[];
   private readonly remoteHosts = new Map<string, RemoteAgyHostState>();
   private readonly sessions = new Map<string, SessionSummary>();
+  private readonly preferredSettings = new Map<
+    string,
+    { model?: string; reasoningEffort?: string }
+  >();
   private readonly discovered = new Map<string, DiscoveredAgySession>();
   private readonly memoryMessages = new Map<string, ChatMessage[]>();
   private readonly activeProcs = new Map<string, ChildProcess>();
@@ -758,6 +762,48 @@ export class AntigravityAdapter implements AgentAdapter {
       await this.sendPrompt(localId, options.prompt.trim(), { cwd: summary.cwd });
     }
     return this.sessions.get(localId) || summary;
+  }
+
+  async updateSessionSettings(
+    sessionId: string,
+    settings: { model?: string; reasoningEffort?: string },
+  ): Promise<SessionSummary> {
+    const existing = this.sessions.get(sessionId);
+    const { remoteHost } = decodeAntigravitySessionId(sessionId);
+    const now = Date.now();
+    const nextModel =
+      settings.model !== undefined ? settings.model.trim() || undefined : existing?.model;
+    const nextEffort =
+      settings.reasoningEffort !== undefined
+        ? settings.reasoningEffort.trim() || undefined
+        : existing?.reasoningEffort;
+    this.preferredSettings.set(sessionId, {
+      model: nextModel,
+      reasoningEffort: nextEffort,
+    });
+
+    const updated: SessionSummary = existing
+      ? {
+          ...existing,
+          model: nextModel,
+          reasoningEffort: nextEffort,
+        }
+      : {
+          id: sessionId,
+          provider: this.id,
+          title: 'Antigravity 会话',
+          cwd: process.cwd(),
+          remoteHost,
+          status: 'idle',
+          createdAt: now,
+          updatedAt: now,
+          model: nextModel,
+          reasoningEffort: nextEffort,
+          pendingInteractionCount: 0,
+        };
+    this.sessions.set(sessionId, updated);
+    this.events?.onSessionUpdated(updated);
+    return updated;
   }
 
   async sendPrompt(
@@ -1579,8 +1625,11 @@ process.stdout.write(JSON.stringify(out) + '\\n');
 
         validRemoteIds.add(publicId);
         const existing = this.sessions.get(publicId);
+        const preferred = this.preferredSettings.get(publicId);
         this.sessions.set(publicId, {
           ...enrichedSummary,
+          model: preferred?.model ?? enrichedSummary.model,
+          reasoningEffort: preferred?.reasoningEffort ?? enrichedSummary.reasoningEffort,
           status:
             this.activeProcs.has(publicId) || dbRunning
               ? 'running'
@@ -2080,8 +2129,11 @@ process.stdout.write(JSON.stringify({ mtimeMs: stat.mtimeMs, size: stat.size, co
 
       validLocalIds.add(item.id);
       const existing = this.sessions.get(item.id);
+      const preferred = this.preferredSettings.get(item.id);
       this.sessions.set(item.id, {
         ...enrichedSummary,
+        model: preferred?.model ?? enrichedSummary.model,
+        reasoningEffort: preferred?.reasoningEffort ?? enrichedSummary.reasoningEffort,
         status:
           this.activeProcs.has(item.id) || dbMeta?.running
             ? 'running'

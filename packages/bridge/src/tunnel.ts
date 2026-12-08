@@ -17,7 +17,38 @@ export interface NamedTunnelConfig {
 export interface TunnelHandle {
   provider: ResolvedTunnelProvider;
   publicUrl: string;
+  onUnexpectedExit?: (listener: (reason: string) => void) => void;
   close(): Promise<void>;
+}
+
+export interface SupervisedTunnelOptions {
+  requested: TunnelProvider;
+  port: number;
+  timeoutMs?: number;
+  baseBackoffMs?: number;
+  maxBackoffMs?: number;
+  launchFn?: (
+    requested: TunnelProvider,
+    port: number,
+    timeoutMs?: number,
+  ) => Promise<TunnelHandle>;
+  onDisconnected?: (reason: string, retryDelayMs: number, attempt: number) => void;
+  onReconnected?: (info: {
+    provider: ResolvedTunnelProvider;
+    publicUrl: string;
+    previousUrl: string;
+    urlChanged: boolean;
+  }) => void;
+  onRetryFailed?: (reason: string, nextDelayMs: number, attempt: number) => void;
+}
+
+export function computeTunnelBackoffMs(
+  attempt: number,
+  baseMs = 3_000,
+  maxMs = 30_000,
+): number {
+  const safeAttempt = Math.max(0, Math.floor(attempt));
+  return Math.min(maxMs, baseMs * Math.pow(2, safeAttempt));
 }
 
 export function getNamedTunnelConfigPath(): string {
@@ -445,10 +476,38 @@ async function launchSingleTunnel(
     });
   });
 
+  let closing = false;
+  const exitListeners: Array<(reason: string) => void> = [];
+  let notifiedExit = false;
+  const emitUnexpectedExit = (reason: string) => {
+    if (closing || notifiedExit) return;
+    notifiedExit = true;
+    for (const fn of exitListeners) {
+      try {
+        fn(reason);
+      } catch {
+        // ignore listener errors
+      }
+    }
+  };
+
+  child.once('exit', (code, signal) => {
+    emitUnexpectedExit(
+      signal ? `${provider} 隧道被信号终止 (${signal})` : `${provider} 隧道连接断开 (code=${code ?? 'unknown'})`,
+    );
+  });
+  child.once('error', (err) => {
+    emitUnexpectedExit(`${provider} 隧道进程异常: ${err.message}`);
+  });
+
   return {
     provider,
     publicUrl,
+    onUnexpectedExit(listener) {
+      exitListeners.push(listener);
+    },
     async close() {
+      closing = true;
       try {
         child.kill();
       } catch {
@@ -536,15 +595,127 @@ async function launchNamedCloudflareTunnel(
     });
   });
 
+  let closing = false;
+  const exitListeners: Array<(reason: string) => void> = [];
+  let notifiedExit = false;
+  const emitUnexpectedExit = (reason: string) => {
+    if (closing || notifiedExit) return;
+    notifiedExit = true;
+    for (const fn of exitListeners) {
+      try {
+        fn(reason);
+      } catch {
+        // ignore listener errors
+      }
+    }
+  };
+
+  child.once('exit', (code, signal) => {
+    emitUnexpectedExit(
+      signal ? `固定隧道被信号终止 (${signal})` : `固定隧道连接断开 (code=${code ?? 'unknown'})`,
+    );
+  });
+  child.once('error', (err) => {
+    emitUnexpectedExit(`固定隧道进程异常: ${err.message}`);
+  });
+
   return {
     provider: 'named',
     publicUrl,
+    onUnexpectedExit(listener) {
+      exitListeners.push(listener);
+    },
     async close() {
+      closing = true;
       try {
         child.kill();
       } catch {
         // ignore
       }
+    },
+  };
+}
+
+/**
+ * Starts a tunnel and supervises its child process at runtime: if the tunnel
+ * exits unexpectedly (e.g. laptop sleep/wake, network flap, or free-tier expiry),
+ * automatically re-establishes it with exponential backoff.
+ */
+export async function startSupervisedTunnel(
+  options: SupervisedTunnelOptions,
+): Promise<TunnelHandle> {
+  const launch = options.launchFn ?? startTunnel;
+  const baseBackoffMs = options.baseBackoffMs ?? 3_000;
+  const maxBackoffMs = options.maxBackoffMs ?? 30_000;
+
+  let current = await launch(options.requested, options.port, options.timeoutMs);
+  let lastConnectedAt = Date.now();
+  let disposed = false;
+  let retryTimer: NodeJS.Timeout | null = null;
+  let attempt = 0;
+
+  const scheduleReconnect = () => {
+    if (disposed || retryTimer) return;
+    const delayMs = computeTunnelBackoffMs(attempt, baseBackoffMs, maxBackoffMs);
+    retryTimer = setTimeout(async () => {
+      retryTimer = null;
+      if (disposed) return;
+      const previousUrl = current.publicUrl;
+      try {
+        const next = await launch(options.requested, options.port, options.timeoutMs);
+        if (disposed) {
+          await next.close().catch(() => {});
+          return;
+        }
+        current = next;
+        lastConnectedAt = Date.now();
+        attempt = 0;
+        attachWatchdog(next);
+        options.onReconnected?.({
+          provider: next.provider,
+          publicUrl: next.publicUrl,
+          previousUrl,
+          urlChanged: next.publicUrl !== previousUrl,
+        });
+      } catch (err) {
+        if (disposed) return;
+        attempt += 1;
+        const nextDelay = computeTunnelBackoffMs(attempt, baseBackoffMs, maxBackoffMs);
+        const reason = err instanceof Error ? err.message : String(err);
+        options.onRetryFailed?.(reason, nextDelay, attempt);
+        scheduleReconnect();
+      }
+    }, delayMs);
+  };
+
+  const attachWatchdog = (handle: TunnelHandle) => {
+    handle.onUnexpectedExit?.((reason) => {
+      if (disposed || handle !== current) return;
+      if (Date.now() - lastConnectedAt > 60_000) {
+        attempt = 0;
+      }
+      const delayMs = computeTunnelBackoffMs(attempt, baseBackoffMs, maxBackoffMs);
+      options.onDisconnected?.(reason, delayMs, attempt + 1);
+      scheduleReconnect();
+    });
+  };
+
+  attachWatchdog(current);
+
+  return {
+    get provider() {
+      return current.provider;
+    },
+    get publicUrl() {
+      return current.publicUrl;
+    },
+    async close() {
+      disposed = true;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      await current.close();
     },
   };
 }

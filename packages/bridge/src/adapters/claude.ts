@@ -6,6 +6,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import type {
   ChatMessage,
+  ClaudePermissionMode,
   InteractionReply,
   MessageAttachment,
   ProviderModelOption,
@@ -74,6 +75,11 @@ export class ClaudeAdapter implements AgentAdapter {
   private events: AdapterEvents | null = null;
   private readonly sessions = new Map<string, SessionSummary>();
   private readonly sessionFiles = new Map<string, string>();
+  private readonly preferredSettings = new Map<
+    string,
+    { model?: string; reasoningEffort?: string; permissionMode?: ClaudePermissionMode }
+  >();
+  private readonly sessionPermissionModes = new Map<string, ClaudePermissionMode>();
   private readonly memoryMessages = new Map<string, ChatMessage[]>();
   private readonly activeProcs = new Map<string, ChildProcess>();
   private readonly watchers = new Map<string, ClaudeWatcherState>();
@@ -191,6 +197,58 @@ export class ClaudeAdapter implements AgentAdapter {
     return this.sessions.get(sessionId) || summary;
   }
 
+  async updateSessionSettings(
+    sessionId: string,
+    settings: {
+      model?: string;
+      reasoningEffort?: string;
+      permissionMode?: ClaudePermissionMode;
+    },
+  ): Promise<SessionSummary> {
+    const existing = this.sessions.get(sessionId);
+    const now = Date.now();
+    const nextModel =
+      settings.model !== undefined ? settings.model.trim() || undefined : existing?.model;
+    const nextEffort =
+      settings.reasoningEffort !== undefined
+        ? settings.reasoningEffort.trim() || undefined
+        : existing?.reasoningEffort;
+    const nextPerm =
+      settings.permissionMode !== undefined
+        ? settings.permissionMode
+        : existing?.permissionMode || this.sessionPermissionModes.get(sessionId) || 'default';
+    this.sessionPermissionModes.set(sessionId, nextPerm);
+    this.preferredSettings.set(sessionId, {
+      model: nextModel,
+      reasoningEffort: nextEffort,
+      permissionMode: nextPerm,
+    });
+
+    const updated: SessionSummary = existing
+      ? {
+          ...existing,
+          model: nextModel,
+          reasoningEffort: nextEffort,
+          permissionMode: nextPerm,
+        }
+      : {
+          id: sessionId,
+          provider: this.id,
+          title: 'Claude 会话',
+          cwd: process.cwd(),
+          status: 'idle',
+          createdAt: now,
+          updatedAt: now,
+          model: nextModel,
+          reasoningEffort: nextEffort,
+          permissionMode: nextPerm,
+          pendingInteractionCount: 0,
+        };
+    this.sessions.set(sessionId, updated);
+    this.events?.onSessionUpdated(updated);
+    return updated;
+  }
+
   async sendPrompt(
     sessionId: string,
     prompt: string,
@@ -235,6 +293,7 @@ export class ClaudeAdapter implements AgentAdapter {
       updatedAt: now,
       model: existing?.model,
       reasoningEffort: existing?.reasoningEffort,
+      permissionMode: existing?.permissionMode || this.sessionPermissionModes.get(sessionId),
       pendingInteractionCount: 0,
     };
     this.sessions.set(sessionId, summary);
@@ -252,6 +311,10 @@ export class ClaudeAdapter implements AgentAdapter {
     }
     if (existing?.reasoningEffort) {
       args.push('--effort', existing.reasoningEffort);
+    }
+    const permMode = existing?.permissionMode || this.sessionPermissionModes.get(sessionId);
+    if (permMode && permMode !== 'default') {
+      args.push('--permission-mode', permMode);
     }
     for (const dir of getAttachmentUploadDirs(attachments)) {
       args.push('--add-dir', dir);
@@ -536,8 +599,15 @@ export class ClaudeAdapter implements AgentAdapter {
       if (!parsed) continue;
       this.sessionFiles.set(parsed.id, item.filePath);
       const existing = this.sessions.get(parsed.id);
+      const preferred = this.preferredSettings.get(parsed.id);
       this.sessions.set(parsed.id, {
         ...parsed,
+        model: preferred?.model ?? parsed.model,
+        reasoningEffort: preferred?.reasoningEffort ?? parsed.reasoningEffort,
+        permissionMode:
+          preferred?.permissionMode ??
+          this.sessionPermissionModes.get(parsed.id) ??
+          existing?.permissionMode,
         status: this.activeProcs.has(parsed.id) ? 'running' : existing?.status === 'running' ? 'running' : 'idle',
       });
     }

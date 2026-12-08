@@ -11,10 +11,18 @@ import { DemoAdapter } from './adapters/demo.js';
 import { GeminiAdapter } from './adapters/gemini.js';
 import type { AgentAdapter } from './adapters/types.js';
 import { loadOrCreateConfig, resolveNetworkTarget } from './config.js';
-import { SessionHub } from './hub.js';
-import { startBridgeServer } from './server.js';
 import {
-  startTunnel,
+  clearCurrentDaemonPidIfSelf,
+  runDaemonCommand,
+  writeCurrentDaemonPid,
+} from './daemon.js';
+import { SessionHub } from './hub.js';
+import { cleanupExpiredUploads } from './media.js';
+import { ExternalNotifier } from './notifier.js';
+import { JumpTicketStore } from './security.js';
+import { startBridgeServer, type BridgeServerHandle } from './server.js';
+import {
+  startSupervisedTunnel,
   TunnelStartError,
   type TunnelHandle,
   type TunnelProvider,
@@ -32,6 +40,7 @@ interface CliArgs {
   cwd?: string;
   sshHosts: string[];
   providers?: ProviderId[];
+  daemonChild: boolean;
   version: boolean;
   help: boolean;
 }
@@ -53,6 +62,7 @@ function parseArgs(argv: string[]): CliArgs {
     tailscale: false,
     demo: false,
     sshHosts: [],
+    daemonChild: false,
     version: false,
     help: false,
   };
@@ -97,6 +107,8 @@ function parseArgs(argv: string[]): CliArgs {
       }
     } else if (arg === '--demo') {
       args.demo = true;
+    } else if (arg === '--daemon-child') {
+      args.daemonChild = true;
     } else if (arg === '--cwd' && argv[i + 1]) {
       args.cwd = argv[++i];
     } else if (arg === '--ssh-hosts' && argv[i + 1]) {
@@ -128,13 +140,14 @@ DeskPilot — 轻量本地 AI Agent 桥接服务 (Antigravity / Codex / Claude C
 用法:
   deskpilot [start] [选项]
   deskpilot setup-tunnel [子域名] [--name <隧道名>]   # 一键配置 Cloudflare 固定域名隧道（支持多台电脑各自绑定子域名）
+  deskpilot daemon <install|start|stop|status|logs>   # 后台静默运行与开机自启管理（支持 Windows / macOS / Linux）
 
 选项:
   --port <端口>            监听端口（默认 3890）
   --host <IP>              指定对外展示的 IP 地址
   --tunnel [模式]          开启公网 HTTPS 加密隧道，手机 5G 免装 App 直接扫码即用
-                           可选模式：auto（默认，优先 pinggy 并自检可达性，失败回退 cloudflare/ngrok）、
-                           pinggy、cloudflare、ngrok（同 --expose）
+                           可选模式：auto（默认，优先已配置固定域名 named，其次 cloudflare / pinggy / ngrok）、
+                           named、cloudflare、pinggy、ngrok（同 --expose）
   --tailscale              优先使用 Tailscale 私有网络 IP（需手机和电脑登录同一 Tailscale）
   --token <自定义Token>    指定固定访问令牌（默认自动生成并持久化在 ~/.deskpilot/config.json）
   --reset-token            重新生成新的访问令牌（旧令牌立即失效）
@@ -164,6 +177,10 @@ async function main(): Promise<void> {
   const rawArgv = process.argv.slice(2);
   if (rawArgv[0] === 'setup-tunnel') {
     await runSetupTunnelCommand(rawArgv.slice(1));
+    process.exit(0);
+  }
+  if (rawArgv[0] === 'daemon') {
+    await runDaemonCommand(rawArgv.slice(1));
     process.exit(0);
   }
 
@@ -208,11 +225,41 @@ async function main(): Promise<void> {
   if (enabled.has('gemini')) adapters.push(new GeminiAdapter());
   if (enabled.has('demo')) adapters.push(new DemoAdapter());
 
+  let serverRef: BridgeServerHandle | null = null;
+  const ticketStore = new JumpTicketStore();
+  const notifier = new ExternalNotifier({
+    hostName: config.hostName,
+    getBaseUrl: () => serverRef?.publicBaseUrl || '',
+    issueJumpTicket: (sessionKey) => ticketStore.issue({ sessionKey }).ticket,
+  });
+
+  // Quietly prune uploaded attachments older than 14 days on startup
+  void cleanupExpiredUploads()
+    .then((res) => {
+      if (res.deletedFiles > 0) {
+        const mb = (res.freedBytes / (1024 * 1024)).toFixed(1);
+        console.log(`[deskpilot] 已自动清理 ${res.deletedFiles} 个过期上传附件（释放 ${mb} MB）`);
+      }
+    })
+    .catch(() => {});
+
   const hub = new SessionHub({
     token: config.token,
     hostName: config.hostName,
     defaultCwd: config.defaultCwd,
     adapters,
+    onExternalNotify: (evt) => {
+      void notifier.notify(
+        {
+          kind: evt.kind,
+          title: evt.title,
+          body: evt.body,
+          provider: evt.provider,
+          sessionId: evt.sessionId,
+        },
+        evt.hasActiveClients,
+      );
+    },
   });
 
   const legacyConsole = isLegacyWindowsConsole();
@@ -226,8 +273,18 @@ async function main(): Promise<void> {
     config,
     network,
     hub,
+    notifier,
+    ticketStore,
     extraSshHosts: cli.sshHosts,
   });
+  serverRef = server;
+
+  if (cli.daemonChild) {
+    writeCurrentDaemonPid(
+      config.port,
+      rawArgv.filter((a) => a !== '--daemon-child'),
+    );
+  }
 
   let tunnel: TunnelHandle | null = null;
   if (cli.tunnel) {
@@ -237,7 +294,40 @@ async function main(): Promise<void> {
         : `🌐 正在建立公网 HTTPS 加密隧道 (${cli.tunnel})...`,
     );
     try {
-      tunnel = await startTunnel(cli.tunnel, config.port);
+      tunnel = await startSupervisedTunnel({
+        requested: cli.tunnel,
+        port: config.port,
+        onDisconnected: (reason, retryDelayMs, attempt) => {
+          console.warn(
+            `[deskpilot] 公网隧道已断开 (${reason})，${Math.round(retryDelayMs / 1000)} 秒后进行第 ${attempt} 次自动重连...`,
+          );
+        },
+        onRetryFailed: (reason, nextDelayMs, attempt) => {
+          console.warn(
+            `[deskpilot] 第 ${attempt} 次隧道重连失败 (${reason})，${Math.round(nextDelayMs / 1000)} 秒后重试...`,
+          );
+        },
+        onReconnected: ({ provider, publicUrl, urlChanged }) => {
+          server.setPublicBaseUrl(publicUrl, `tunnel:${provider}`);
+          if (urlChanged) {
+            console.log(
+              `\n[deskpilot] ✅ 公网隧道已恢复 (${provider.toUpperCase()})，新访问地址：${server.pairUrl}\n`,
+            );
+            qrcodeTerminal.generate(server.pairUrl, { small: !legacyConsole });
+            void notifier.notify(
+              {
+                kind: 'tunnel_recovered',
+                title: '公网隧道已自动恢复',
+                body: `临时隧道域名已更新为 ${publicUrl}，点击查看最新入口。`,
+                overrideUrl: publicUrl,
+              },
+              false,
+            );
+          } else {
+            console.log(`[deskpilot] ✅ 固定公网隧道已自动恢复 (${publicUrl})`);
+          }
+        },
+      });
       server.setPublicBaseUrl(tunnel.publicUrl, `tunnel:${tunnel.provider}`);
     } catch (err) {
       const prefix = legacyConsole ? '[!]' : '❌';
@@ -333,6 +423,7 @@ async function main(): Promise<void> {
     if (tunnel) await tunnel.close();
     await server.close();
     await hub.stop();
+    if (cli.daemonChild) clearCurrentDaemonPidIfSelf();
     process.exit(0);
   };
 

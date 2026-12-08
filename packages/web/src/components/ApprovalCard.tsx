@@ -1,11 +1,73 @@
 import React, { useState } from 'react';
-import { Check, CheckCheck, FileEdit, HelpCircle, ShieldAlert, Terminal, X } from 'lucide-react';
-import type { ApprovalDecision, InteractionReply, InteractionRequest } from '@deskpilot/protocol';
+import {
+  Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronRight,
+  FileEdit,
+  HelpCircle,
+  ShieldAlert,
+  Terminal,
+  X,
+} from 'lucide-react';
+import type {
+  ApprovalDecision,
+  InteractionReply,
+  InteractionRequest,
+  ToolFileChange,
+} from '@deskpilot/protocol';
+import { DiffView, summarizeDiff } from './DiffView';
 
 interface ApprovalCardProps {
   interaction: InteractionRequest;
   onReply: (reply: InteractionReply) => void;
 }
+
+const ApprovalFileRow: React.FC<{
+  file: ToolFileChange;
+  defaultOpen: boolean;
+}> = ({ file, defaultOpen }) => {
+  const hasDiff = Boolean(file.diff && file.diff.trim());
+  const [open, setOpen] = useState(defaultOpen && hasDiff);
+  const stats = hasDiff ? summarizeDiff(file.diff) : null;
+
+  return (
+    <div className="approval-file-item">
+      {hasDiff ? (
+        <button
+          type="button"
+          className="approval-file-head clickable"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+        >
+          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          <span className={`file-kind kind-${(file.kind || 'edit').toLowerCase()}`}>
+            {file.kind || 'edit'}
+          </span>
+          <code className="approval-file-path" title={file.path}>
+            {file.path}
+          </code>
+          {stats && (stats.additions > 0 || stats.deletions > 0) && (
+            <span className="diff-stat-pair">
+              {stats.additions > 0 && <span className="diff-stat-add">+{stats.additions}</span>}
+              {stats.deletions > 0 && <span className="diff-stat-del">-{stats.deletions}</span>}
+            </span>
+          )}
+        </button>
+      ) : (
+        <div className="approval-file-head">
+          <span className={`file-kind kind-${(file.kind || 'edit').toLowerCase()}`}>
+            {file.kind || 'edit'}
+          </span>
+          <code className="approval-file-path" title={file.path}>
+            {file.path}
+          </code>
+        </div>
+      )}
+      {open && file.diff && <DiffView diff={file.diff} compact />}
+    </div>
+  );
+};
 
 export const ApprovalCard: React.FC<ApprovalCardProps> = ({ interaction, onReply }) => {
   const [submitting, setSubmitting] = useState(false);
@@ -90,6 +152,8 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ interaction, onReply
     );
   }
 
+  const files = interaction.files || [];
+
   return (
     <div className="interaction-card approval-card">
       <div className="interaction-head">
@@ -104,6 +168,10 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ interaction, onReply
         </div>
       </div>
 
+      {interaction.reason && (
+        <div className="approval-reason">说明：{interaction.reason}</div>
+      )}
+
       {interaction.command && (
         <div className="approval-cmd">
           <Terminal size={13} />
@@ -112,6 +180,18 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ interaction, onReply
       )}
 
       {interaction.cwd && <div className="approval-cwd">目录：{interaction.cwd}</div>}
+
+      {files.length > 0 && (
+        <div className="approval-files" aria-label="涉及的文件改动">
+          {files.map((file, idx) => (
+            <ApprovalFileRow
+              key={`${file.path}-${idx}`}
+              file={file}
+              defaultOpen={files.length <= 2 && idx === 0}
+            />
+          ))}
+        </div>
+      )}
 
       <div className="interaction-actions">
         <button
