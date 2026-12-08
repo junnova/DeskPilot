@@ -22,6 +22,7 @@ import { ExternalNotifier } from './notifier.js';
 import { JumpTicketStore } from './security.js';
 import { startBridgeServer, type BridgeServerHandle } from './server.js';
 import {
+  resolveCloudflaredBinary,
   startSupervisedTunnel,
   TunnelStartError,
   type TunnelHandle,
@@ -375,6 +376,20 @@ async function main(): Promise<void> {
   }
   if (!tunnel) {
     console.log('  远程提示 : 外出用 5G 免装 App 直连，请运行 deskpilot --tunnel');
+  } else if (tunnel.provider === 'pinggy' && !resolveCloudflaredBinary()) {
+    const installCmd =
+      process.platform === 'win32'
+        ? 'winget install --id Cloudflare.cloudflared'
+        : process.platform === 'darwin'
+          ? 'brew install cloudflared'
+          : '安装 cloudflared (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)';
+    const warnIcon = legacyConsole ? '[!]' : '⚠️';
+    console.log(
+      `  ${warnIcon} 体验提示 : 未检测到 cloudflared，当前已自动回退到 Pinggy 免费兜底（60 分钟限时/易受办公网限流）`,
+    );
+    console.log(
+      `             强烈建议安装 cloudflared（装完自动优先走 Cloudflare，免费且更稳）：${installCmd}`,
+    );
   }
   console.log('--------------------------------------------------------------');
   console.log('  已检测的本机 Agent 适配器:');

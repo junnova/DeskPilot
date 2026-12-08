@@ -51,14 +51,26 @@
 
 > 💡 **还没装任何 CLI、想先体验手机界面？** 直接运行 `npx deskpilot-cli --demo` 即可用内置沙箱体验完整对话、附件与审批流程。
 
-3. **可选前置（按需准备）**
-   - **5G 公网远程访问（`deskpilot --tunnel`）**：免费临时隧道依赖系统自带 `ssh`（Windows 10+ / macOS / Linux 通常已内置）或 `cloudflared`；若要绑定自己的固定域名（`deskpilot setup-tunnel`），需安装 `cloudflared` 并拥有托管在 Cloudflare 的个人域名。
+3. **强烈推荐：安装 Cloudflare Tunnel (`cloudflared`)（5G 远程控制稳定必备）**
+   - 如果需要出门用手机 5G 远程访问（`deskpilot --tunnel`），**强烈建议先装 `cloudflared`**：免费、**无需注册账号**即可使用 Cloudflare Quick Tunnel（走 HTTP/2、无 60 分钟时长限制、办公网更稳、延迟更低），后续绑定个人固定域名（`deskpilot setup-tunnel`）也需要它。
+   - 一行安装命令：
+     - **Windows**：`winget install --id Cloudflare.cloudflared`（安装后重开终端生效）
+     - **macOS**：`brew install cloudflared`
+     - **Linux**：参考 [Cloudflare 官方下载页](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
+   - *说明：若暂未安装 `cloudflared`，`deskpilot --tunnel` 会自动回退到系统自带 `ssh` 的 Pinggy 免费通道作为兜底（有 60 分钟限时，且部分公司网络会拦截 443 SSH，仅建议临时应急）。*
+
+4. **可选前置（按需准备）**
    - **SSH 远端主机聚合（`--ssh-hosts`）**：需先配置好本机到远端主机的 **SSH 免密登录**（`ssh <host>` 无需手输密码），且远端主机上也已安装并登录对应的 `codex` 或 `agy` CLI。
 
 ### 2. 安装方式
 
 #### 方式 A：通过 npm 全局安装（推荐）
 ```bash
+# 1. 先安装 cloudflared（强烈推荐，5G 远程连接更稳、无时长限制）
+#    Windows: winget install --id Cloudflare.cloudflared
+#    macOS:   brew install cloudflared
+
+# 2. 安装并启动 DeskPilot
 npm install -g deskpilot-cli
 deskpilot --tunnel
 ```
@@ -114,11 +126,14 @@ deskpilot --demo
      ```
   3. 有多台电脑时，**同一主域名下可免费创建任意多个二级子域名**，每台电脑各自执行一次即可（例如公司电脑绑定 `work.example.com`，家里电脑绑定 `home.example.com`）。手机端扫码后可在设置页一键切换多台主机。
   4. 日常直接运行 `deskpilot --tunnel` 即可自动使用已绑定的永久 HTTPS 域名。
-- **方案二：零配置公网免费隧道（开箱即用）**
-  ```bash
-  deskpilot --tunnel
-  ```
-  未绑定自有域名时，若本机已安装 `cloudflared` 会自动优先使用 **Cloudflare Quick Tunnel**（`https://*.trycloudflare.com`，无时长限制、办公网更稳定）；未安装或不可达时自动回退到零安装、基于系统内置 `ssh` 的 **Pinggy**，手机无需装任何 App，扫码即可通过 HTTPS 加密连接。
+- **方案二：零配置 Cloudflare 免费临时隧道（推荐，免域名免注册）**
+  1. 先按上方说明安装 `cloudflared`（仅需一次）。
+  2. 直接运行：
+     ```bash
+     deskpilot --tunnel
+     ```
+  3. 自动优先启用 **Cloudflare Quick Tunnel**（`https://*.trycloudflare.com`，走 HTTP/2、无时长限制、手机无需装 App 扫码直连）。
+  4. *兜底说明：若未安装 `cloudflared`，会自动降级为基于系统自带 `ssh` 的 **Pinggy** 免费通道（60 分钟限时、部分办公网易拦截），建议尽快安装 `cloudflared` 获得最佳体验。*
 - **方案三：Tailscale 私有内网（固定地址，点对点加密）**
   1. 在电脑和手机上安装并登录同一个 [Tailscale](https://tailscale.com/) 账号。
   2. 电脑上运行 `deskpilot --tailscale`，手机扫码一次即可长期复用。
