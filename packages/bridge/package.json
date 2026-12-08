@@ -1,6 +1,6 @@
 {
   "name": "deskpilot-cli",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Lightweight local bridge & mobile PWA to monitor, control, and approve desktop & SSH AI coding agents (Antigravity, Codex, Claude Code) from your phone",
   "license": "MIT",
   "type": "module",
