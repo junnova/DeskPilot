@@ -17,6 +17,7 @@ import { PairingScreen } from './components/PairingScreen';
 import { SessionList } from './components/SessionList';
 import { ExitConfirmation, type ExitConfirmationMode } from './components/ExitConfirmation';
 import { SettingsModal } from './components/SettingsModal';
+import { LocaleProvider, resolveUiLocale, tr } from './lib/i18n';
 import { establishAuthCookie, markSameOriginCookieReady } from './lib/media';
 import { fireBrowserNotification } from './lib/notifications';
 import { hasConnectionPage, installExitGuard } from './lib/exitGuard';
@@ -294,8 +295,11 @@ export const App: React.FC = () => {
               unsubscribeKey(curActiveKey);
               setActiveSessionKey(null);
               showToast({
-                title: '会话已归档或移除',
-                body: '当前会话已在电脑端归档或删除，已返回会话列表。',
+                title: tr('Session archived or removed', '会话已归档或移除'),
+                body: tr(
+                  'This session was archived or deleted on your computer. Returned to the session list.',
+                  '当前会话已在电脑端归档或删除，已返回会话列表。',
+                ),
                 kind: 'info',
               });
             }
@@ -483,7 +487,7 @@ export const App: React.FC = () => {
             setWriterLockedByKey((prev) => ({ ...prev, [lockedKey]: true }));
             if (activeKeyRef.current !== lockedKey) {
               showToast({
-                title: '操作提示',
+                title: tr('Notice', '操作提示'),
                 body: msg.message,
                 provider: msg.provider,
                 sessionId: msg.sessionId,
@@ -493,7 +497,7 @@ export const App: React.FC = () => {
             break;
           }
           showToast({
-            title: '操作提示',
+            title: tr('Notice', '操作提示'),
             body: msg.message,
             kind: 'error',
           });
@@ -528,7 +532,7 @@ export const App: React.FC = () => {
           error?: string;
         };
         if (!res.ok || !json.token) {
-          throw new Error(json.error || '跳转票据已失效');
+          throw new Error(json.error || tr('Jump ticket expired', '跳转票据已失效'));
         }
         return json;
       })
@@ -554,7 +558,11 @@ export const App: React.FC = () => {
         if (cancelled) return;
         // If this browser already had a valid saved host, keep it quietly; otherwise show reason
         if (!activeHost) {
-          setConnError(err instanceof Error ? err.message : '跳转票据已失效，请重新扫码');
+          setConnError(
+            err instanceof Error
+              ? err.message
+              : tr('Jump ticket expired. Please scan the QR code again.', '跳转票据已失效，请重新扫码'),
+          );
         }
       })
       .finally(() => {
@@ -766,8 +774,11 @@ export const App: React.FC = () => {
     navigationRef.current = { ...navigationRef.current, confirmationOpen: false };
     navigationGuard.current?.exitApp(() => {
       showToast({
-        title: '可退出页面',
-        body: '当前为独立标签页，再按一次返回或关闭标签页即可退出。',
+        title: tr('Ready to leave', '可退出页面'),
+        body: tr(
+          'This is a standalone tab. Press Back again or close the tab to exit.',
+          '当前为独立标签页，再按一次返回或关闭标签页即可退出。',
+        ),
         kind: 'info',
       });
     });
@@ -814,7 +825,11 @@ export const App: React.FC = () => {
           provider: activeSession.provider,
           sessionId: activeSession.id,
         });
-        showToast({ title: '语音指令', body: '已发送停止当前任务指令', kind: 'info' });
+        showToast({
+          title: tr('Voice Command', '语音指令'),
+          body: tr('Sent request to stop the current task', '已发送停止当前任务指令'),
+          kind: 'info',
+        });
         return;
       }
 
@@ -823,7 +838,11 @@ export const App: React.FC = () => {
           type: 'sessions.list',
           limit: prefsRef.current.sessionLimit,
         });
-        showToast({ title: '语音指令', body: '已刷新会话列表', kind: 'info' });
+        showToast({
+          title: tr('Voice Command', '语音指令'),
+          body: tr('Refreshed session list', '已刷新会话列表'),
+          kind: 'info',
+        });
         return;
       }
 
@@ -834,8 +853,8 @@ export const App: React.FC = () => {
         if (target) {
           selectSession(target);
           showToast({
-            title: '语音切换会话',
-            body: `已切换到：${target.title}`,
+            title: tr('Voice Switch', '语音切换会话'),
+            body: tr(`Switched to: ${target.title}`, `已切换到：${target.title}`),
             kind: 'info',
           });
           return;
@@ -846,8 +865,8 @@ export const App: React.FC = () => {
         const provider = routed.provider || activeSession.provider;
         handleCreateSession(provider, defaultCwd || activeSession.cwd, routed.prompt);
         showToast({
-          title: '语音新建会话',
-          body: `正在创建 ${provider} 会话`,
+          title: tr('Voice New Session', '语音新建会话'),
+          body: tr(`Creating a new ${provider} session`, `正在创建 ${provider} 会话`),
           kind: 'info',
         });
         return;
@@ -950,49 +969,58 @@ export const App: React.FC = () => {
     });
   };
 
-  if (redeemingTicket && !activeHost) {
-    return (
-      <div className="pairing-page">
-        <div className="pairing-card">
-          <div className="pairing-brand">
-            <div className="brand-logo">
-              <span>&gt;_</span>
-            </div>
-            <div>
-              <h1>DeskPilot</h1>
-              <p>正在验证安全跳转票据并直达会话...</p>
+  const resolvedLang = resolveUiLocale(prefs.locale);
+
+  const renderContent = () => {
+    if (redeemingTicket && !activeHost) {
+      return (
+        <div className="pairing-page">
+          <div className="pairing-card">
+            <div className="pairing-brand">
+              <div className="brand-logo">
+                <span>&gt;_</span>
+              </div>
+              <div>
+                <h1>DeskPilot</h1>
+                <p>
+                  {tr(
+                    'Verifying secure jump ticket and opening session...',
+                    '正在验证安全跳转票据并直达会话...',
+                    resolvedLang,
+                  )}
+                </p>
+              </div>
             </div>
           </div>
         </div>
-      </div>
-    );
-  }
+      );
+    }
 
-  if (!activeHost || phase === 'unauthorized') {
+    if (!activeHost || phase === 'unauthorized') {
+      return (
+        <PairingScreen
+          savedHosts={savedHosts}
+          initialUrl={activeHost?.baseUrl}
+          errorMessage={connError}
+          onConnect={handleManualConnect}
+          onSelectSaved={(host) => {
+            setConnError(undefined);
+            setActiveHost(host);
+          }}
+          onRemoveSaved={(id) => {
+            const next = removeHostProfile(id);
+            setSavedHosts(next);
+            if (activeHost?.id === id) setActiveHost(null);
+          }}
+        />
+      );
+    }
+
     return (
-      <PairingScreen
-        savedHosts={savedHosts}
-        initialUrl={activeHost?.baseUrl}
-        errorMessage={connError}
-        onConnect={handleManualConnect}
-        onSelectSaved={(host) => {
-          setConnError(undefined);
-          setActiveHost(host);
-        }}
-        onRemoveSaved={(id) => {
-          const next = removeHostProfile(id);
-          setSavedHosts(next);
-          if (activeHost?.id === id) setActiveHost(null);
-        }}
-      />
-    );
-  }
-
-  return (
-    <div
-      className={`app-shell ${activeSession ? 'in-chat' : 'in-list'}`}
-      data-font-scale={prefs.fontScale}
-    >
+      <div
+        className={`app-shell ${activeSession ? 'in-chat' : 'in-list'}`}
+        data-font-scale={prefs.fontScale}
+      >
       {toast && (
         <div
           className={`toast-banner toast-${toast.kind || 'info'}`}
@@ -1089,10 +1117,20 @@ export const App: React.FC = () => {
             <div className="brand-logo large">
               <Terminal size={28} />
             </div>
-            <h2>DeskPilot 已连接</h2>
+            <h2>{tr('DeskPilot Connected', 'DeskPilot 已连接', resolvedLang)}</h2>
             <p>
-              在左侧选择任意一个 <strong>Antigravity</strong>、<strong>Codex</strong> 或{' '}
-              <strong>Claude Code</strong> 会话，即可通过文字或语音远程下达指令与审批命令。
+              {resolvedLang === 'zh' ? (
+                <>
+                  在左侧选择任意一个 <strong>Antigravity</strong>、<strong>Codex</strong> 或{' '}
+                  <strong>Claude Code</strong> 会话，即可通过文字或语音远程下达指令与审批命令。
+                </>
+              ) : (
+                <>
+                  Select any <strong>Antigravity</strong>, <strong>Codex</strong>, or{' '}
+                  <strong>Claude Code</strong> session on the left to send prompts, review diffs,
+                  and approve actions remotely.
+                </>
+              )}
             </p>
           </div>
         </main>
@@ -1133,5 +1171,15 @@ export const App: React.FC = () => {
         />
       )}
     </div>
+    );
+  };
+
+  return (
+    <LocaleProvider
+      localeSetting={prefs.locale}
+      onChangeLocaleSetting={(locale) => updatePrefs({ locale })}
+    >
+      {renderContent()}
+    </LocaleProvider>
   );
 };

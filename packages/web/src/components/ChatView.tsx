@@ -31,6 +31,7 @@ import type {
   SessionSummary,
   ToolFileChange,
 } from '@deskpilot/protocol';
+import { useI18n } from '../lib/i18n';
 import { MarkdownContent } from '../lib/markdown';
 import {
   buildMediaPreviewUrl,
@@ -131,6 +132,7 @@ const ToolFileRow: React.FC<{ file: ToolFileChange }> = ({ file }) => {
 };
 
 const SingleStepItem: React.FC<{ message: ChatMessage }> = React.memo(({ message }) => {
+  const { t } = useI18n();
   const [open, setOpen] = useState(message.tool?.status === 'running');
 
   if (message.role === 'reasoning') {
@@ -140,7 +142,8 @@ const SingleStepItem: React.FC<{ message: ChatMessage }> = React.memo(({ message
           {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           <Brain size={13} />
           <span className="tool-title">
-            思考过程{message.streaming ? '（思考中...）' : ''}
+            {t('Thinking', '思考过程')}
+            {message.streaming ? t(' (thinking...)', '（思考中...）') : ''}
           </span>
         </button>
         {open && <div className="collapse-body">{message.content}</div>}
@@ -152,7 +155,7 @@ const SingleStepItem: React.FC<{ message: ChatMessage }> = React.memo(({ message
   const outputText = tool?.output || message.content;
   const truncatedOutput =
     outputText && outputText.length > 4000
-      ? `${outputText.slice(0, 4000)}\n\n...（输出较长，已截断显示前 4000 字符）`
+      ? `${outputText.slice(0, 4000)}\n\n${t('...(output truncated to first 4000 characters)', '...（输出较长，已截断显示前 4000 字符）')}`
       : outputText;
 
   return (
@@ -161,22 +164,26 @@ const SingleStepItem: React.FC<{ message: ChatMessage }> = React.memo(({ message
         {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         {tool?.command ? <Terminal size={13} /> : <Wrench size={13} />}
         <span className="tool-title">
-          {tool?.name || '工具调用'}
+          {tool?.name || t('Tool call', '工具调用')}
           {tool?.command ? `: ${tool.command}` : ''}
         </span>
         <span className={`tool-badge ${tool?.status || 'completed'}`}>
           {tool?.status === 'running'
-            ? '执行中'
+            ? t('Running', '执行中')
             : tool?.status === 'failed'
-              ? '失败'
+              ? t('Failed', '失败')
               : tool?.status === 'declined'
-                ? '已拒绝'
-                : '完成'}
+                ? t('Declined', '已拒绝')
+                : t('Done', '完成')}
         </span>
       </button>
       {open && (
         <div className="collapse-body">
-          {tool?.cwd && <div className="tool-meta">目录：{tool.cwd}</div>}
+          {tool?.cwd && (
+            <div className="tool-meta">
+              {t('Directory:', '目录：')} {tool.cwd}
+            </div>
+          )}
           {tool?.input && (
             <pre className="tool-pre">
               <code>{tool.input}</code>
@@ -202,6 +209,7 @@ const SingleStepItem: React.FC<{ message: ChatMessage }> = React.memo(({ message
 
 const StepGroupCard: React.FC<{ steps: ChatMessage[]; defaultExpanded: boolean }> = React.memo(
   ({ steps, defaultExpanded }) => {
+    const { t, lang } = useI18n();
     const hasRunning = steps.some((s) => s.streaming || s.tool?.status === 'running');
     const [open, setOpen] = useState(hasRunning || defaultExpanded);
 
@@ -217,8 +225,20 @@ const StepGroupCard: React.FC<{ steps: ChatMessage[]; defaultExpanded: boolean }
     const thinkCount = steps.filter((s) => s.role === 'reasoning').length;
 
     const summaryParts: string[] = [];
-    if (thinkCount > 0) summaryParts.push(`${thinkCount} 段思考`);
-    if (toolCount > 0) summaryParts.push(`${toolCount} 次工具调用`);
+    if (thinkCount > 0) {
+      summaryParts.push(
+        lang === 'zh'
+          ? `${thinkCount} 段思考`
+          : `${thinkCount} ${thinkCount === 1 ? 'thought' : 'thoughts'}`,
+      );
+    }
+    if (toolCount > 0) {
+      summaryParts.push(
+        lang === 'zh'
+          ? `${toolCount} 次工具调用`
+          : `${toolCount} ${toolCount === 1 ? 'tool call' : 'tool calls'}`,
+      );
+    }
 
     return (
       <div className={`step-group-card ${hasRunning ? 'running' : ''}`}>
@@ -226,7 +246,11 @@ const StepGroupCard: React.FC<{ steps: ChatMessage[]; defaultExpanded: boolean }
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           <Layers size={14} />
           <span className="step-group-label">
-            {hasRunning ? '正在执行步骤' : '执行过程'} · {summaryParts.join(' / ') || `${steps.length} 步`}
+            {hasRunning ? t('Running steps', '正在执行步骤') : t('Steps', '执行过程')} ·{' '}
+            {summaryParts.join(' / ') ||
+              (lang === 'zh'
+                ? `${steps.length} 步`
+                : `${steps.length} ${steps.length === 1 ? 'step' : 'steps'}`)}
           </span>
         </button>
         {open && (
@@ -293,6 +317,7 @@ const MessageAttachments: React.FC<{
   onPreviewImage: (src: string, alt?: string) => void;
   onPreviewFile: (rawPath: string, label?: string, remoteHost?: string) => void;
 }> = ({ attachments, baseUrl, token, defaultRemoteHost, onPreviewImage, onPreviewFile }) => {
+  const { t } = useI18n();
   const [brokenIds, setBrokenIds] = useState<Record<string, boolean>>({});
   const images = attachments.filter((a) => a.kind === 'image');
   const files = attachments.filter((a) => a.kind !== 'image');
@@ -322,7 +347,7 @@ const MessageAttachments: React.FC<{
                 type="button"
                 className="msg-image-thumb-btn"
                 onClick={() => onPreviewImage(url, att.name)}
-                title={`点击查看大图 · ${att.name}`}
+                title={t(`Tap to view full image · ${att.name}`, `点击查看大图 · ${att.name}`)}
               >
                 <img
                   src={url}
@@ -347,7 +372,7 @@ const MessageAttachments: React.FC<{
                   key={att.id}
                   type="button"
                   className="msg-file-chip clickable"
-                  title={`点击只读预览 · ${att.path}`}
+                  title={t(`Tap for read-only preview · ${att.path}`, `点击只读预览 · ${att.path}`)}
                   onClick={() =>
                     onPreviewFile(att.path, att.name, att.remoteHost || defaultRemoteHost)
                   }
@@ -399,6 +424,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onOverlayOpenChange,
   closeOverlayRef,
 }) => {
+  const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
@@ -593,13 +619,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
               ? {
                   ...cur,
                   loading: false,
-                  error: err instanceof Error ? err.message : '预览文件失败',
+                  error: err instanceof Error ? err.message : t('Failed to preview file', '预览文件失败'),
                 }
               : cur,
           );
         });
     },
-    [baseUrl, token, session.remoteHost],
+    [baseUrl, token, session.remoteHost, t],
   );
 
   useEffect(() => {
@@ -646,7 +672,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             type="button"
             className="icon-btn mobile-only"
             onClick={onBack}
-            aria-label="返回列表"
+            aria-label={t('Back to list', '返回列表')}
           >
             <ArrowLeft size={19} />
           </button>
@@ -664,21 +690,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     <i />
                     <i />
                   </span>
-                  <span>处理中</span>
+                  <span>{t('Running', '处理中')}</span>
                 </>
               )}
-              {session.status === 'waiting_approval' && '等你审批'}
-              {session.status === 'waiting_input' && '等你回答'}
-              {session.status === 'error' && '出错'}
-              {session.status === 'idle' && '空闲'}
+              {session.status === 'waiting_approval' && t('Approve', '等你审批')}
+              {session.status === 'waiting_input' && t('Input needed', '等你回答')}
+              {session.status === 'error' && t('Error', '出错')}
+              {session.status === 'idle' && t('Idle', '空闲')}
             </span>
             {session.cwd && (
               <button
                 type="button"
                 className={`icon-btn ${gitDrawerOpen ? 'active-subtle' : ''}`}
                 onClick={() => setGitDrawerOpen(true)}
-                title="查看项目 Git 改动（只读）"
-                aria-label="查看项目 Git 改动"
+                title={t('View project Git changes (read-only)', '查看项目 Git 改动（只读）')}
+                aria-label={t('View project Git changes', '查看项目 Git 改动')}
               >
                 <FileDiff size={15} />
               </button>
@@ -688,8 +714,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 type="button"
                 className="icon-btn"
                 onClick={onRefreshHistory}
-                title="刷新当前会话"
-                aria-label="刷新当前会话"
+                title={t('Refresh session', '刷新当前会话')}
+                aria-label={t('Refresh session', '刷新当前会话')}
               >
                 <RefreshCw size={15} className={refreshingHistory ? 'ptr-icon spinning' : undefined} />
               </button>
@@ -699,20 +725,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 type="button"
                 className={`icon-btn ${optionsOpen ? 'active-subtle' : ''}`}
                 onClick={() => setOptionsOpen((v) => !v)}
-                title="语音与显示开关"
-                aria-label="语音与显示开关"
+                title={t('Session & display options', '语音与显示开关')}
+                aria-label={t('Session & display options', '语音与显示开关')}
                 aria-expanded={optionsOpen}
               >
                 <SlidersHorizontal size={15} />
               </button>
               {optionsOpen && (
-                <div className="chat-options-popover" role="dialog" aria-label="会话设置与快捷开关">
+                <div className="chat-options-popover" role="dialog" aria-label={t('Session settings & quick toggles', '会话设置与快捷开关')}>
                   {canSwitchSessionSettings && (
                     <div className="session-runtime-section">
-                      <div className="mode-popover-header">当前会话模型与模式（下轮生效）</div>
+                      <div className="mode-popover-header">
+                        {t('Session Model & Mode (next turn)', '当前会话模型与模式（下轮生效）')}
+                      </div>
                       {availableModels.length > 0 && (
                         <label className="runtime-select-row">
-                          <span>模型</span>
+                          <span>{t('Model', '模型')}</span>
                           <select
                             value={session.model || activeModelOption?.id || ''}
                             disabled={isRunning}
@@ -741,7 +769,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       )}
                       {supportedEfforts.length > 0 && (
                         <div className="runtime-effort-block">
-                          <span>推理强度</span>
+                          <span>{t('Reasoning Effort', '推理强度')}</span>
                           <div className="runtime-chip-row">
                             {supportedEfforts.map((eff) => {
                               const active =
@@ -769,13 +797,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       )}
                       {session.provider === 'claude' && (
                         <div className="runtime-effort-block">
-                          <span>Claude 权限模式</span>
+                          <span>{t('Claude Permission Mode', 'Claude 权限模式')}</span>
                           <div className="runtime-chip-row">
                             {(
                               [
-                                ['default', '默认'],
-                                ['acceptEdits', '自动编辑'],
-                                ['plan', '仅规划'],
+                                ['default', t('Default', '默认')],
+                                ['acceptEdits', t('Auto-Edit', '自动编辑')],
+                                ['plan', t('Plan Only', '仅规划')],
                               ] as Array<[ClaudePermissionMode, string]>
                             ).map(([mode, label]) => {
                               const active = (session.permissionMode || 'default') === mode;
@@ -798,13 +826,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       )}
                     </div>
                   )}
-                  <div className="mode-popover-header">快捷开关</div>
+                  <div className="mode-popover-header">{t('Quick Toggles', '快捷开关')}</div>
                   {cloudAsrAvailable && (
                     <>
                       <div className="pref-row compact-pref-row">
                         <div className="pref-copy">
-                          <strong>说完自动发送</strong>
-                          <span>关闭时先填入输入框预览</span>
+                          <strong>{t('Auto-send voice', '说完自动发送')}</strong>
+                          <span>{t('Insert into input box when off', '关闭时先填入输入框预览')}</span>
                         </div>
                         <button
                           type="button"
@@ -822,8 +850,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </div>
                       <div className="pref-row compact-pref-row">
                         <div className="pref-copy">
-                          <strong>口令控制</strong>
-                          <span>支持“停止任务 / 新建会话 / 切换到…”</span>
+                          <strong>{t('Voice commands', '口令控制')}</strong>
+                          <span>{t('Say "stop task / new session / switch to..."', '支持“停止任务 / 新建会话 / 切换到…”')}</span>
                         </div>
                         <button
                           type="button"
@@ -841,8 +869,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   )}
                   <div className="pref-row compact-pref-row">
                     <div className="pref-copy">
-                      <strong>默认展开步骤</strong>
-                      <span>显示思考与工具调用详情</span>
+                      <strong>{t('Auto-expand steps', '默认展开步骤')}</strong>
+                      <span>{t('Show thinking & tool details', '显示思考与工具调用详情')}</span>
                     </div>
                     <button
                       type="button"
@@ -873,10 +901,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
               type="button"
               className={`chat-model-badge ${canSwitchSessionSettings ? 'clickable' : ''}`}
               onClick={() => canSwitchSessionSettings && setOptionsOpen((v) => !v)}
-              title={canSwitchSessionSettings ? '点击切换模型或推理等级' : undefined}
+              title={canSwitchSessionSettings ? t('Tap to switch model or reasoning effort', '点击切换模型或推理等级') : undefined}
             >
               <span>
-                {modelLabel || '默认模型'}
+                {modelLabel || t('Default model', '默认模型')}
                 {effortLabel ? ` · ${effortLabel}` : ''}
                 {session.provider === 'claude' &&
                 session.permissionMode &&
@@ -898,11 +926,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       <div className="chat-messages" ref={scrollRef} onScroll={handleScroll}>
         {loadingHistory && entries.length === 0 ? (
-          <div className="chat-loading">正在同步电脑端会话历史...</div>
+          <div className="chat-loading">{t('Syncing session history from your computer...', '正在同步电脑端会话历史...')}</div>
         ) : entries.length === 0 ? (
           <div className="chat-empty">
-            <p>会话已就绪，直接输入文字或点击底部麦克风下发任务。</p>
-            <span>手机锁屏或切后台不会中断电脑上正在执行的 Agent 任务。</span>
+            <p>{t('Session ready. Type a prompt or attach files below to get started.', '会话已就绪，直接输入文字或点击底部麦克风下发任务。')}</p>
+            <span>{t('Locking your phone or switching apps will never interrupt tasks running on your computer.', '手机锁屏或切后台不会中断电脑上正在执行的 Agent 任务。')}</span>
           </div>
         ) : (
           entries.map((entry) => {
@@ -940,7 +968,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <i />
                 <i />
               </span>
-              <span>{providerBadgeLabel(session.provider)} 正在思考...</span>
+              <span>
+                {t(`${providerBadgeLabel(session.provider)} is thinking...`, `${providerBadgeLabel(session.provider)} 正在思考...`)}
+              </span>
             </div>
           )}
 
@@ -960,10 +990,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
           type="button"
           className={`scroll-bottom-fab ${hasUnseenBelow ? 'has-new' : ''}`}
           onClick={() => scrollToBottom(true)}
-          aria-label="回到底部"
+          aria-label={t('Scroll to bottom', '回到底部')}
         >
           <ArrowDown size={14} />
-          <span>{hasUnseenBelow ? '有新内容' : '回到底部'}</span>
+          <span>{hasUnseenBelow ? t('New messages', '有新内容') : t('Bottom', '回到底部')}</span>
         </button>
       )}
 
@@ -974,15 +1004,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <Lock size={15} />
             </div>
             <div className="writer-lock-copy">
-              <strong>已在电脑端 Codex 中打开</strong>
-              <span>请先在电脑端关闭该会话后再重试，或直接创建聊天分支继续对话。</span>
+              <strong>{t('Session open in desktop Codex', '已在电脑端 Codex 中打开')}</strong>
+              <span>
+                {t(
+                  'Close it on your computer and retry, or fork a branch to continue immediately.',
+                  '请先在电脑端关闭该会话后再重试，或直接创建聊天分支继续对话。',
+                )}
+              </span>
             </div>
             {onDismissLock && (
               <button
                 type="button"
                 className="icon-btn writer-lock-close"
                 onClick={onDismissLock}
-                aria-label="关闭提示"
+                aria-label={t('Dismiss notice', '关闭提示')}
               >
                 <X size={14} />
               </button>
@@ -992,7 +1027,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             {onRetryLocked && (
               <button type="button" className="writer-lock-btn ghost" onClick={onRetryLocked}>
                 <RefreshCw size={13} />
-                <span>{hasPendingLockedPrompt ? '重试发送' : '重试'}</span>
+                <span>{hasPendingLockedPrompt ? t('Retry Send', '重试发送') : t('Retry', '重试')}</span>
               </button>
             )}
             {onForkSession && (
@@ -1005,10 +1040,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <GitBranch size={13} />
                 <span>
                   {forking
-                    ? '正在创建分支...'
+                    ? t('Forking...', '正在创建分支...')
                     : hasPendingLockedPrompt
-                      ? '创建分支并发送'
-                      : '创建聊天分支'}
+                      ? t('Fork & Send', '创建分支并发送')
+                      : t('Fork Session', '创建聊天分支')}
                 </span>
               </button>
             )}
@@ -1044,7 +1079,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           className="git-drawer-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="文件只读预览"
+          aria-label={t('Read-only file preview', '文件只读预览')}
           onClick={() => setFilePreview(null)}
         >
           <div className="git-drawer-panel file-preview-panel" onClick={(e) => e.stopPropagation()}>
@@ -1067,7 +1102,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       setFilePreview((cur) => (cur ? { ...cur, rawMode: !cur.rawMode } : null))
                     }
                   >
-                    {filePreview.rawMode ? '渲染视图' : '源码'}
+                    {filePreview.rawMode ? t('Rendered', '渲染视图') : t('Source', '源码')}
                   </button>
                 )}
                 {filePreview.data && (
@@ -1083,8 +1118,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         // ignore
                       }
                     }}
-                    title="复制内容"
-                    aria-label="复制内容"
+                    title={t('Copy content', '复制内容')}
+                    aria-label={t('Copy content', '复制内容')}
                   >
                     {copiedPreview ? <Check size={15} /> : <Copy size={15} />}
                   </button>
@@ -1093,7 +1128,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   type="button"
                   className="icon-btn"
                   onClick={() => setFilePreview(null)}
-                  aria-label="关闭预览"
+                  aria-label={t('Close preview', '关闭预览')}
                 >
                   <X size={16} />
                 </button>
@@ -1103,7 +1138,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {filePreview.loading ? (
                 <div className="git-drawer-state">
                   <Loader2 size={18} className="spin" />
-                  <span>正在加载文件内容...</span>
+                  <span>{t('Loading file content...', '正在加载文件内容...')}</span>
                 </div>
               ) : filePreview.error ? (
                 <div className="git-drawer-state error">{filePreview.error}</div>
@@ -1111,7 +1146,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <>
                   {filePreview.data.truncated && (
                     <div className="git-truncated-banner">
-                      文件较大（共 {formatFileSize(filePreview.data.size)}），仅预览前 120 KB 内容
+                      {t(
+                        `Large file (${formatFileSize(filePreview.data.size)}) — previewing first 120 KB`,
+                        `文件较大（共 ${formatFileSize(filePreview.data.size)}），仅预览前 120 KB 内容`,
+                      )}
                     </div>
                   )}
                   {!filePreview.rawMode && /\.m(?:ark)?d(?:own)?$/i.test(filePreview.data.fileName) ? (
@@ -1135,19 +1173,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
           className="image-lightbox-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="图片预览"
+          aria-label={t('Image preview', '图片预览')}
           onClick={() => setLightbox(null)}
         >
           <button
             type="button"
             className="image-lightbox-close"
             onClick={() => setLightbox(null)}
-            aria-label="关闭预览"
+            aria-label={t('Close preview', '关闭预览')}
           >
             <X size={20} />
           </button>
           <div className="image-lightbox-body" onClick={(e) => e.stopPropagation()}>
-            <img src={lightbox.src} alt={lightbox.alt || '预览图片'} className="image-lightbox-img" />
+            <img
+              src={lightbox.src}
+              alt={lightbox.alt || t('Preview image', '预览图片')}
+              className="image-lightbox-img"
+            />
             {lightbox.alt && <div className="image-lightbox-caption">{lightbox.alt}</div>}
           </div>
         </div>

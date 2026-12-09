@@ -1,4 +1,5 @@
 import React, { useLayoutEffect, useRef } from 'react';
+import { useI18n } from '../lib/i18n';
 
 export type ExitConfirmationMode = 'exit-app' | 'disconnect';
 
@@ -7,6 +8,7 @@ export const ExitConfirmation: React.FC<{
   onCancel: () => void;
   onConfirm: () => void;
 }> = ({ mode = 'exit-app', onCancel, onConfirm }) => {
+  const { t } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -44,17 +46,27 @@ export const ExitConfirmation: React.FC<{
       }}
     >
       <h3 id="exit-confirmation-title">
-        {mode === 'disconnect' ? '退出当前连接？' : '退出 DeskPilot？'}
+        {mode === 'disconnect'
+          ? t('Disconnect from this host?', '退出当前连接？')
+          : t('Leave DeskPilot?', '退出 DeskPilot？')}
       </h3>
       <p id="exit-confirmation-description">
         {mode === 'disconnect'
-          ? '退出后返回配对页，电脑端的任务会继续运行。'
-          : '退出后电脑端的任务会继续运行，下次打开仍会自动连接。'}
+          ? t(
+              'You will return to the pairing screen. Tasks on your computer will keep running.',
+              '退出后返回配对页，电脑端的任务会继续运行。',
+            )
+          : t(
+              'Tasks on your computer will keep running, and DeskPilot will auto-reconnect next time.',
+              '退出后电脑端的任务会继续运行，下次打开仍会自动连接。',
+            )}
       </p>
       <div className="exit-confirmation-actions">
-        <button type="button" className="btn-secondary" autoFocus onClick={onCancel}>取消</button>
+        <button type="button" className="btn-secondary" autoFocus onClick={onCancel}>
+          {t('Cancel', '取消')}
+        </button>
         <button type="button" className="btn-decline" onClick={onConfirm}>
-          {mode === 'disconnect' ? '确认断开' : '确认退出'}
+          {mode === 'disconnect' ? t('Disconnect', '确认断开') : t('Leave', '确认退出')}
         </button>
       </div>
     </dialog>

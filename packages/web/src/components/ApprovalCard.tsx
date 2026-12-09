@@ -16,6 +16,7 @@ import type {
   InteractionRequest,
   ToolFileChange,
 } from '@deskpilot/protocol';
+import { useI18n } from '../lib/i18n';
 import { DiffView, summarizeDiff } from './DiffView';
 
 interface ApprovalCardProps {
@@ -70,6 +71,7 @@ const ApprovalFileRow: React.FC<{
 };
 
 export const ApprovalCard: React.FC<ApprovalCardProps> = ({ interaction, onReply }) => {
+  const { t } = useI18n();
   const [submitting, setSubmitting] = useState(false);
   const [answers, setAnswers] = useState<Record<string, string>>({});
 
@@ -108,7 +110,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ interaction, onReply
           <HelpCircle size={18} />
           <div>
             <strong>{interaction.title}</strong>
-            <span>Agent 需要你的输入才能继续</span>
+            <span>{t('Agent needs your input to continue', 'Agent 需要你的输入才能继续')}</span>
           </div>
         </div>
 
@@ -136,7 +138,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ interaction, onReply
                   type={q.isSecret ? 'password' : 'text'}
                   value={answers[q.id] || ''}
                   onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                  placeholder="输入你的回答..."
+                  placeholder={t('Type your answer...', '输入你的回答...')}
                 />
               )}
             </div>
@@ -145,7 +147,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ interaction, onReply
 
         <div className="interaction-actions">
           <button type="submit" className="btn-primary" disabled={submitting}>
-            提交回答
+            {t('Submit Answer', '提交回答')}
           </button>
         </div>
       </form>
@@ -169,7 +171,9 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ interaction, onReply
       </div>
 
       {interaction.reason && (
-        <div className="approval-reason">说明：{interaction.reason}</div>
+        <div className="approval-reason">
+          {t('Reason:', '说明：')} {interaction.reason}
+        </div>
       )}
 
       {interaction.command && (
@@ -179,10 +183,14 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ interaction, onReply
         </div>
       )}
 
-      {interaction.cwd && <div className="approval-cwd">目录：{interaction.cwd}</div>}
+      {interaction.cwd && (
+        <div className="approval-cwd">
+          {t('Directory:', '目录：')} {interaction.cwd}
+        </div>
+      )}
 
       {files.length > 0 && (
-        <div className="approval-files" aria-label="涉及的文件改动">
+        <div className="approval-files" aria-label={t('Affected file changes', '涉及的文件改动')}>
           {files.map((file, idx) => (
             <ApprovalFileRow
               key={`${file.path}-${idx}`}
@@ -200,7 +208,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ interaction, onReply
           disabled={submitting}
           onClick={() => sendDecision('accept')}
         >
-          <Check size={15} /> 允许一次
+          <Check size={15} /> {t('Allow Once', '允许一次')}
         </button>
         <button
           type="button"
@@ -208,7 +216,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ interaction, onReply
           disabled={submitting}
           onClick={() => sendDecision('acceptForSession')}
         >
-          <CheckCheck size={15} /> 本会话始终允许
+          <CheckCheck size={15} /> {t('Always for Session', '本会话始终允许')}
         </button>
         <button
           type="button"
@@ -216,7 +224,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ interaction, onReply
           disabled={submitting}
           onClick={() => sendDecision('decline')}
         >
-          <X size={15} /> 拒绝
+          <X size={15} /> {t('Decline', '拒绝')}
         </button>
       </div>
     </div>

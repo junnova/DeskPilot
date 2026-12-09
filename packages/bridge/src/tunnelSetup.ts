@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
+import { getBridgeLocale } from './i18n.js';
 import {
   getNamedTunnelConfigPath,
   loadNamedTunnelConfig,
@@ -85,7 +86,8 @@ export function parseSetupTunnelArgs(argv: string[]): SetupTunnelArgs {
 }
 
 function printSetupHelp(): void {
-  console.log(`
+  if (getBridgeLocale() === 'zh') {
+    console.log(`
 DeskPilot — Cloudflare 固定域名隧道一键配置向导
 
 用法:
@@ -102,6 +104,27 @@ DeskPilot — Cloudflare 固定域名隧道一键配置向导
 说明:
   - 同一主域名（如 example.com）下可免费绑定任意多个子域名，每台电脑建议各自使用独立子域名与隧道名。
   - 配置完成后，直接运行 deskpilot --tunnel 即可自动使用固定 HTTPS 域名。
+`);
+    return;
+  }
+
+  console.log(`
+DeskPilot — Cloudflare Named Tunnel Setup Wizard
+
+Usage:
+  deskpilot setup-tunnel [options]
+  deskpilot setup-tunnel <hostname> [--name <tunnel-name>]
+
+Examples:
+  deskpilot setup-tunnel                                 # Interactive setup wizard
+  deskpilot setup-tunnel home.example.com                # Bind a subdomain for this machine
+  deskpilot setup-tunnel work.example.com --name dp-work # Use a custom tunnel name
+  deskpilot setup-tunnel --show                          # Show current custom domain config
+  deskpilot setup-tunnel --clear                         # Remove custom domain binding
+
+Notes:
+  - You can bind unlimited subdomains under one Cloudflare DNS zone (e.g. work.example.com, home.example.com).
+  - Once configured, running \`deskpilot --tunnel\` automatically uses your permanent HTTPS domain.
 `);
 }
 

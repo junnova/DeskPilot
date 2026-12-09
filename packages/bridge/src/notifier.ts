@@ -7,6 +7,7 @@ import type {
   ServerNotificationKind,
 } from '@deskpilot/protocol';
 import { getConfigDir } from './config.js';
+import { tr } from './i18n.js';
 
 export type ExternalNotificationKind =
   | ServerNotificationKind
@@ -200,7 +201,12 @@ export function buildPushRequest(
   if (channel === 'bark') {
     const endpoint = config.endpoint.replace(/\/+$/, '');
     if (!/^https?:\/\//i.test(endpoint)) {
-      throw new Error('请填写有效的 Bark 推送地址（例如 https://api.day.app/你的Key）');
+      throw new Error(
+        tr(
+          'Please enter a valid Bark push URL (e.g. https://api.day.app/your-key)',
+          '请填写有效的 Bark 推送地址（例如 https://api.day.app/你的Key）',
+        ),
+      );
     }
     return {
       url: endpoint,
@@ -222,11 +228,21 @@ export function buildPushRequest(
     try {
       parsedUrl = new URL(raw);
     } catch {
-      throw new Error('请填写有效的 ntfy 主题地址（例如 https://ntfy.sh/my-deskpilot）');
+      throw new Error(
+        tr(
+          'Please enter a valid ntfy topic URL (e.g. https://ntfy.sh/my-deskpilot)',
+          '请填写有效的 ntfy 主题地址（例如 https://ntfy.sh/my-deskpilot）',
+        ),
+      );
     }
     const topic = parsedUrl.pathname.replace(/^\/+|\/+$/g, '');
     if (!topic) {
-      throw new Error('ntfy 地址末尾需包含主题名（例如 https://ntfy.sh/my-deskpilot）');
+      throw new Error(
+        tr(
+          'ntfy URL must include a topic name (e.g. https://ntfy.sh/my-deskpilot)',
+          'ntfy 地址末尾需包含主题名（例如 https://ntfy.sh/my-deskpilot）',
+        ),
+      );
     }
     const headers: Record<string, string> = {
       'Content-Type': 'application/json; charset=utf-8',
@@ -255,13 +271,21 @@ export function buildPushRequest(
   if (channel === 'feishu') {
     const endpoint = config.endpoint.trim();
     if (!/^https?:\/\//i.test(endpoint)) {
-      throw new Error('请填写有效的飞书机器人 Webhook 地址');
+      throw new Error(
+        tr('Please enter a valid Feishu/Lark bot webhook URL', '请填写有效的飞书机器人 Webhook 地址'),
+      );
     }
     const paragraphs: Array<Array<Record<string, string>>> = [
       [{ tag: 'text', text: payload.body }],
     ];
     if (payload.url) {
-      paragraphs.push([{ tag: 'a', text: '点击在手机打开 DeskPilot 会话', href: payload.url }]);
+      paragraphs.push([
+        {
+          tag: 'a',
+          text: tr('Open DeskPilot session on phone', '点击在手机打开 DeskPilot 会话'),
+          href: payload.url,
+        },
+      ]);
     }
     return {
       url: endpoint,
@@ -285,7 +309,9 @@ export function buildPushRequest(
     const botToken = (config.authToken || '').trim();
     const chatId = (config.chatId || '').trim();
     if (!botToken || !chatId) {
-      throw new Error('Telegram 推送需同时填写 Bot Token 与 Chat ID');
+      throw new Error(
+        tr('Telegram push requires both Bot Token and Chat ID', 'Telegram 推送需同时填写 Bot Token 与 Chat ID'),
+      );
     }
     const baseApi = config.endpoint && /^https?:\/\//i.test(config.endpoint)
       ? config.endpoint.replace(/\/+$/, '')
@@ -304,7 +330,7 @@ export function buildPushRequest(
         ...(payload.url
           ? {
               reply_markup: {
-                inline_keyboard: [[{ text: '打开 DeskPilot', url: payload.url }]],
+                inline_keyboard: [[{ text: tr('Open DeskPilot', '打开 DeskPilot'), url: payload.url }]],
               },
             }
           : {}),
@@ -315,7 +341,7 @@ export function buildPushRequest(
   if (channel === 'webhook') {
     const endpoint = config.endpoint.trim();
     if (!/^https?:\/\//i.test(endpoint)) {
-      throw new Error('请填写有效的 Webhook URL');
+      throw new Error(tr('Please enter a valid Webhook URL', '请填写有效的 Webhook URL'));
     }
     const headers: Record<string, string> = {
       'Content-Type': 'application/json; charset=utf-8',
@@ -347,7 +373,7 @@ export function buildPushRequest(
     };
   }
 
-  throw new Error('未选择推送渠道');
+  throw new Error(tr('No push channel selected', '未选择推送渠道'));
 }
 
 export class ExternalNotifier {
@@ -410,7 +436,10 @@ export class ExternalNotifier {
       return true;
     } catch (err) {
       console.warn(
-        `[deskpilot] 外部推送发送失败 (${this.config.channel}):`,
+        tr(
+          `[deskpilot] External push failed (${this.config.channel}):`,
+          `[deskpilot] 外部推送发送失败 (${this.config.channel}):`,
+        ),
         err instanceof Error ? err.message : String(err),
       );
       return false;
@@ -422,13 +451,21 @@ export class ExternalNotifier {
       ? sanitizeNotificationConfig({ ...this.config, ...overrideConfig, enabled: true })
       : { ...this.config, enabled: true };
     if (targetConfig.channel === 'none') {
-      throw new Error('请先选择一个推送渠道（如 Bark / ntfy / 飞书 / Telegram / Webhook）');
+      throw new Error(
+        tr(
+          'Select a push channel first (ntfy / Telegram / Bark / Feishu / Webhook)',
+          '请先选择一个推送渠道（如 Bark / ntfy / 飞书 / Telegram / Webhook）',
+        ),
+      );
     }
     const ticket = this.issueJumpTicket ? this.issueJumpTicket() : undefined;
     const payload: NotificationDispatchPayload = {
       kind: 'test',
-      title: '测试推送成功',
-      body: '离屏推送通道已打通，点击下方链接即可免输令牌直达 DeskPilot。',
+      title: tr('Test Push Succeeded', '测试推送成功'),
+      body: tr(
+        'Off-screen push alerts are ready. Tap the link to open DeskPilot without re-entering your token.',
+        '离屏推送通道已打通，点击下方链接即可免输令牌直达 DeskPilot。',
+      ),
       hostName: this.hostName,
       url: buildSessionDeepLink(this.getBaseUrl(), undefined, undefined, ticket),
       createdAt: Date.now(),

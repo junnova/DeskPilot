@@ -1,3 +1,5 @@
+import { detectBrowserLocale, type LocaleSetting } from './i18n';
+
 export type VoiceMode = 'preview' | 'direct';
 export type VoiceLang = 'zh-CN' | 'en-US';
 export type GroupMode = 'project' | 'recent';
@@ -6,6 +8,7 @@ export type FontScale = 'compact' | 'normal' | 'large';
 export type ThemeMode = 'system' | 'dark' | 'light';
 
 export interface UserPreferences {
+  locale: LocaleSetting;
   theme: ThemeMode;
   voiceMode: VoiceMode;
   voiceCommandRouting: boolean;
@@ -19,10 +22,11 @@ export interface UserPreferences {
 const PREFS_KEY = 'deskpilot.prefs.v1';
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
+  locale: 'auto',
   theme: 'system',
   voiceMode: 'preview',
   voiceCommandRouting: true,
-  voiceLang: 'zh-CN',
+  voiceLang: detectBrowserLocale() === 'zh' ? 'zh-CN' : 'en-US',
   groupMode: 'project',
   sessionLimit: 150,
   fontScale: 'normal',

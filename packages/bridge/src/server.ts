@@ -13,6 +13,7 @@ import type {
 } from '@deskpilot/protocol';
 import type { DeskPilotConfig, NetworkTarget } from './config.js';
 import type { SessionHub, ClientSink } from './hub.js';
+import { resolveRequestLocale, tr, type BridgeLocale } from './i18n.js';
 import { readGitFileDiff, readGitStatus } from './git.js';
 import {
   cleanupExpiredUploads,
@@ -115,10 +116,15 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
   const requireAuth = (req: http.IncomingMessage, res: http.ServerResponse): boolean => {
     const clientIp = extractClientIp(req);
     const blocked = rateLimiter.checkBlocked(clientIp);
+    const reqLocale = resolveRequestLocale(req.headers['accept-language']);
     if (blocked.blocked) {
       res.setHeader('Retry-After', String(blocked.retryAfterSec));
       sendJson(res, 429, {
-        error: `认证失败次数过多，请 ${blocked.retryAfterSec} 秒后再试`,
+        error: tr(
+          `Too many failed authentication attempts. Try again in ${blocked.retryAfterSec}s.`,
+          `认证失败次数过多，请 ${blocked.retryAfterSec} 秒后再试`,
+          reqLocale,
+        ),
       });
       return false;
     }
@@ -131,7 +137,11 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
     if (afterFail.blocked) {
       res.setHeader('Retry-After', String(afterFail.retryAfterSec));
       sendJson(res, 429, {
-        error: `认证失败次数过多，请 ${afterFail.retryAfterSec} 秒后再试`,
+        error: tr(
+          `Too many failed authentication attempts. Try again in ${afterFail.retryAfterSec}s.`,
+          `认证失败次数过多，请 ${afterFail.retryAfterSec} 秒后再试`,
+          reqLocale,
+        ),
       });
       return false;
     }
@@ -184,11 +194,16 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
       // Redeem a single-use short-lived jump ticket from push notifications (e.g. Feishu WebView)
       if (pathname === '/api/auth/redeem-ticket' && req.method === 'POST') {
         const clientIp = extractClientIp(req);
+        const reqLocale = resolveRequestLocale(req.headers['accept-language']);
         const blocked = rateLimiter.checkBlocked(clientIp);
         if (blocked.blocked) {
           res.setHeader('Retry-After', String(blocked.retryAfterSec));
           sendJson(res, 429, {
-            error: `尝试次数过多，请 ${blocked.retryAfterSec} 秒后再试`,
+            error: tr(
+              `Too many attempts. Try again in ${blocked.retryAfterSec}s.`,
+              `尝试次数过多，请 ${blocked.retryAfterSec} 秒后再试`,
+              reqLocale,
+            ),
           });
           return;
         }
@@ -196,7 +211,13 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
         const record = ticketStore.redeem(body.ticket || '');
         if (!record) {
           rateLimiter.recordFailure(clientIp);
-          sendJson(res, 401, { error: '跳转票据已失效或已被使用，请重新扫码或输入令牌' });
+          sendJson(res, 401, {
+            error: tr(
+              'Jump ticket expired or already used. Please scan the QR code or enter your token.',
+              '跳转票据已失效或已被使用，请重新扫码或输入令牌',
+              reqLocale,
+            ),
+          });
           return;
         }
         rateLimiter.recordSuccess(clientIp);
@@ -214,11 +235,19 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
         if (!requireAuth(req, res)) return;
         const pairUrl = getPairUrl();
         const qrSvg = await QRCode.toString(pairUrl, { type: 'svg', margin: 2, width: 280 });
+        const langParam = urlObj.searchParams.get('lang')?.trim().toLowerCase();
+        const pageLocale: BridgeLocale =
+          langParam === 'zh'
+            ? 'zh'
+            : langParam === 'en'
+              ? 'en'
+              : resolveRequestLocale(req.headers['accept-language']);
         const html = renderPairPageHtml({
           hostName: config.hostName,
           networkLabel: currentNetworkLabel,
           pairUrl,
           qrSvg,
+          locale: pageLocale,
         });
         const body = Buffer.from(html, 'utf8');
         res.writeHead(200, {
@@ -540,16 +569,33 @@ function renderPairPageHtml(input: {
   networkLabel: string;
   pairUrl: string;
   qrSvg: string;
+  locale: BridgeLocale;
 }): string {
   const safeHost = escapeHtml(input.hostName);
   const safeNet = escapeHtml(input.networkLabel.toUpperCase());
   const safeUrl = escapeHtml(input.pairUrl);
+  const loc = input.locale;
+  const pageTitle = tr('DeskPilot Mobile Pairing QR', 'DeskPilot 高清扫码配对', loc);
+  const heading = tr('Pair Your Phone with DeskPilot', 'DeskPilot 手机扫码配对', loc);
+  const subtitle = tr(
+    'Scan this QR code with your phone camera to connect to your desktop AI agents.',
+    '用手机相机扫描下方高清二维码，立即连接本机 AI Agent',
+    loc,
+  );
+  const copyLabel = tr('Copy Pairing Link', '复制配对链接', loc);
+  const copiedLabel = tr('Copied', '已复制', loc);
+  const openLabel = tr('Open Web UI', '直接打开控制端', loc);
+  const warnText = tr(
+    'Never share this QR code or link — the token grants execution access on your computer.',
+    '请勿将此二维码或链接分享给他人（令牌具有本机执行权限）。',
+    loc,
+  );
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${loc === 'zh' ? 'zh-CN' : 'en'}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>DeskPilot 高清扫码配对</title>
+  <title>${escapeHtml(pageTitle)}</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -661,15 +707,15 @@ function renderPairPageHtml(input: {
       <span class="badge">${safeHost}</span>
       <span class="badge net">${safeNet}</span>
     </div>
-    <h1>DeskPilot 手机扫码配对</h1>
-    <p class="sub">用手机相机扫描下方高清二维码，立即连接本机 AI Agent</p>
+    <h1>${escapeHtml(heading)}</h1>
+    <p class="sub">${escapeHtml(subtitle)}</p>
     <div class="qr-box">${input.qrSvg}</div>
     <div class="url-box" id="pair-url">${safeUrl}</div>
     <div class="btn-row">
-      <button type="button" class="btn primary" id="copy-btn">复制配对链接</button>
-      <a class="btn" href="${safeUrl}">直接打开控制端</a>
+      <button type="button" class="btn primary" id="copy-btn">${escapeHtml(copyLabel)}</button>
+      <a class="btn" href="${safeUrl}">${escapeHtml(openLabel)}</a>
     </div>
-    <p class="warn">请勿将此二维码或链接分享给他人（令牌具有本机执行权限）。</p>
+    <p class="warn">${escapeHtml(warnText)}</p>
   </main>
   <script>
     document.getElementById('copy-btn').addEventListener('click', function () {
@@ -677,8 +723,8 @@ function renderPairPageHtml(input: {
       var btn = this;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text).then(function () {
-          btn.textContent = '已复制';
-          setTimeout(function () { btn.textContent = '复制配对链接'; }, 1600);
+          btn.textContent = ${JSON.stringify(copiedLabel)};
+          setTimeout(function () { btn.textContent = ${JSON.stringify(copyLabel)}; }, 1600);
         });
       }
     });

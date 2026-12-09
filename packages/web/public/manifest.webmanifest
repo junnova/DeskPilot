@@ -1,7 +1,7 @@
 {
   "name": "DeskPilot",
   "short_name": "DeskPilot",
-  "description": "随时随地通过手机文字、图片与语音操控电脑上的 Antigravity、Codex 与 Claude Code",
+  "description": "Control your desktop and SSH AI coding agents (Antigravity, Codex, Claude Code) from your phone",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0b1120",

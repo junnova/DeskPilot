@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Copy, FileCode2, Image as ImageIcon } from 'lucide-react';
+import { tr, useI18n } from './i18n';
 
 interface InlineRenderOptions {
   mediaResolver?: (rawSrc: string) => string | null;
@@ -15,13 +16,14 @@ const MarkdownImage: React.FC<{
   alt: string;
   onPreviewImage?: (src: string, alt?: string) => void;
 }> = ({ src, alt, onPreviewImage }) => {
+  const { t } = useI18n();
   const [failed, setFailed] = useState(false);
 
   if (failed) {
     return (
       <span className="md-file-chip md-img-broken" title={alt || src}>
         <ImageIcon size={12} />
-        <span>{alt || '图片加载失败'}</span>
+        <span>{alt || t('Failed to load image', '图片加载失败')}</span>
       </span>
     );
   }
@@ -31,11 +33,11 @@ const MarkdownImage: React.FC<{
       type="button"
       className="md-image-btn"
       onClick={() => onPreviewImage?.(src, alt)}
-      title={alt || '点击查看大图'}
+      title={alt || t('Tap to view full image', '点击查看大图')}
     >
       <img
         src={src}
-        alt={alt || '图片'}
+        alt={alt || t('Image', '图片')}
         className="md-image"
         loading="lazy"
         onError={() => setFailed(true)}
@@ -51,6 +53,7 @@ interface CodeBlockProps {
 }
 
 const CodeBlock: React.FC<CodeBlockProps> = ({ lang, code }) => {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -69,7 +72,7 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ lang, code }) => {
         <span>{lang || 'code'}</span>
         <button type="button" className="md-copy-btn" onClick={handleCopy}>
           {copied ? <Check size={13} /> : <Copy size={13} />}
-          <span>{copied ? '已复制' : '复制'}</span>
+          <span>{copied ? t('Copied', '已复制') : t('Copy', '复制')}</span>
         </button>
       </div>
       <pre>
@@ -155,7 +158,7 @@ function renderInline(text: string, opts?: InlineRenderOptions): React.ReactNode
             key={key++}
             type="button"
             className="md-file-chip md-file-chip-clickable"
-            title={`点击预览 · ${fileUri}`}
+            title={tr(`Tap to preview · ${fileUri}`, `点击预览 · ${fileUri}`)}
             onClick={() => opts.onPreviewFile?.(fileUri, label)}
           >
             <FileCode2 size={12} />

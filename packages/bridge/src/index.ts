@@ -1,5 +1,6 @@
 export * from './config.js';
 export * from './hub.js';
+export * from './i18n.js';
 export * from './server.js';
 export * from './tunnel.js';
 export * from './voice.js';

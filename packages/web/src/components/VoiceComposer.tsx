@@ -13,6 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { MessageAttachment } from '@deskpilot/protocol';
+import { useI18n, type UiLocale } from '../lib/i18n';
 import {
   formatFileSize,
   isImageFile,
@@ -36,33 +37,64 @@ interface QuickPromptPreset {
   prompt: string;
 }
 
-const DEFAULT_QUICK_PROMPTS: QuickPromptPreset[] = [
-  {
-    id: 'run-tests',
-    label: '跑测试',
-    prompt: '请运行项目测试和类型检查，确认当前改动全部通过。',
-  },
-  {
-    id: 'summary',
-    label: '总结改动',
-    prompt: '请简洁总结刚才修改了哪些文件、核心改动点以及是否还有待确认事项。',
-  },
-  {
-    id: 'git-check',
-    label: '检查 git diff',
-    prompt: '请检查当前 git status 和 git diff，确认没有遗留调试代码或意外改动。',
-  },
-  {
-    id: 'plan-first',
-    label: '先给方案',
-    prompt: '先分析问题并给出修改方案，等我确认后再动手改代码。',
-  },
-  {
-    id: 'continue',
-    label: '继续下一步',
-    prompt: '继续执行下一步。',
-  },
-];
+function getDefaultQuickPrompts(lang: UiLocale): QuickPromptPreset[] {
+  if (lang === 'zh') {
+    return [
+      {
+        id: 'run-tests',
+        label: '跑测试',
+        prompt: '请运行项目测试和类型检查，确认当前改动全部通过。',
+      },
+      {
+        id: 'summary',
+        label: '总结改动',
+        prompt: '请简洁总结刚才修改了哪些文件、核心改动点以及是否还有待确认事项。',
+      },
+      {
+        id: 'git-check',
+        label: '检查 git diff',
+        prompt: '请检查当前 git status 和 git diff，确认没有遗留调试代码或意外改动。',
+      },
+      {
+        id: 'plan-first',
+        label: '先给方案',
+        prompt: '先分析问题并给出修改方案，等我确认后再动手改代码。',
+      },
+      {
+        id: 'continue',
+        label: '继续下一步',
+        prompt: '继续执行下一步。',
+      },
+    ];
+  }
+  return [
+    {
+      id: 'run-tests',
+      label: 'Run Tests',
+      prompt: 'Please run the project test suite and typecheck to verify all current changes pass.',
+    },
+    {
+      id: 'summary',
+      label: 'Summarize',
+      prompt: 'Briefly summarize which files changed, the key edits, and any open items.',
+    },
+    {
+      id: 'git-check',
+      label: 'Check git diff',
+      prompt: 'Check git status and git diff to ensure there are no leftover debug logs or unintended edits.',
+    },
+    {
+      id: 'plan-first',
+      label: 'Plan First',
+      prompt: 'Analyze the issue and propose a plan first. Wait for my confirmation before editing code.',
+    },
+    {
+      id: 'continue',
+      label: 'Continue',
+      prompt: 'Continue with the next step.',
+    },
+  ];
+}
 
 function readDraftMap(): Record<string, { text: string; updatedAt: number }> {
   try {
@@ -151,6 +183,8 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
   onSendText,
   onCancelTurn,
 }) => {
+  const { t, lang } = useI18n();
+  const quickPrompts = getDefaultQuickPrompts(lang);
   const [text, setText] = useState(() => loadSessionDraft(sessionId));
   const [quickPromptsOpen, setQuickPromptsOpen] = useState<boolean>(() => loadQuickBarOpen());
   const [recording, setRecording] = useState(false);
@@ -284,13 +318,23 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
     const activeCount = pendingItems.filter((item) => item.status !== 'error').length;
     const remainingSlots = MAX_ATTACHMENTS_PER_MESSAGE - activeCount;
     if (remainingSlots <= 0) {
-      setUploadError(`单条消息最多添加 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`);
+      setUploadError(
+        t(
+          `Maximum ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message`,
+          `单条消息最多添加 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`,
+        ),
+      );
       return;
     }
 
     const accepted = incoming.slice(0, remainingSlots);
     if (incoming.length > remainingSlots) {
-      setUploadError(`单条消息最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件，已自动选取前 ${remainingSlots} 个`);
+      setUploadError(
+        t(
+          `Max ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message — selected the first ${remainingSlots}`,
+          `单条消息最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件，已自动选取前 ${remainingSlots} 个`,
+        ),
+      );
     }
 
     for (const file of accepted) {
@@ -402,7 +446,9 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
 
     if (showMicButton) {
       setRecording(true);
-      setInterimText('录音中，再次点击结束并转写...');
+      setInterimText(
+        t('Recording — tap again to stop and transcribe...', '录音中，再次点击结束并转写...'),
+      );
       const handle = await startCloudAudioCapture({
         baseUrl,
         token,
@@ -443,7 +489,7 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
       {recording && (
         <div className="voice-live-banner">
           <span className="voice-pulse" />
-          <span className="voice-live-text">{interimText || '正在聆听...'}</span>
+          <span className="voice-live-text">{interimText || t('Listening...', '正在聆听...')}</span>
           <button
             type="button"
             className="voice-cancel-link"
@@ -453,7 +499,7 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
               setInterimText('');
             }}
           >
-            取消
+            {t('Cancel', '取消')}
           </button>
         </div>
       )}
@@ -463,7 +509,7 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
       )}
 
       {pendingItems.length > 0 && (
-        <div className="composer-attachments-strip" aria-label="待发送附件">
+        <div className="composer-attachments-strip" aria-label={t('Pending attachments', '待发送附件')}>
           {pendingItems.map((item) => (
             <div
               key={item.localId}
@@ -484,12 +530,12 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
                 </div>
               )}
               {item.status === 'uploading' && (
-                <span className="composer-att-overlay" aria-label="上传中">
+                <span className="composer-att-overlay" aria-label={t('Uploading', '上传中')}>
                   <Loader2 size={14} className="spin" />
                 </span>
               )}
               {item.status === 'error' && (
-                <span className="composer-att-overlay is-error" aria-label="上传失败">
+                <span className="composer-att-overlay is-error" aria-label={t('Upload failed', '上传失败')}>
                   <AlertCircle size={14} />
                 </span>
               )}
@@ -497,7 +543,7 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
                 type="button"
                 className="composer-att-remove"
                 onClick={() => removePendingItem(item.localId)}
-                aria-label={`移除 ${item.fileName}`}
+                aria-label={t(`Remove ${item.fileName}`, `移除 ${item.fileName}`)}
               >
                 <X size={11} />
               </button>
@@ -534,8 +580,8 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
       />
 
       {quickPromptsOpen && (
-        <div className="quick-prompts-bar" role="region" aria-label="快捷指令">
-          {DEFAULT_QUICK_PROMPTS.map((item) => (
+        <div className="quick-prompts-bar" role="region" aria-label={t('Quick prompts', '快捷指令')}>
+          {quickPrompts.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -557,15 +603,15 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
             className={`attach-btn ${attachMenuOpen ? 'active' : ''}`}
             onClick={() => setAttachMenuOpen((v) => !v)}
             disabled={disabled}
-            aria-label="发送图片或文件"
+            aria-label={t('Attach image or file', '发送图片或文件')}
             aria-expanded={attachMenuOpen}
-            title="发送图片或文件"
+            title={t('Attach image or file', '发送图片或文件')}
           >
             <Paperclip size={18} />
           </button>
 
           {attachMenuOpen && (
-            <div className="attach-menu-popover" role="menu" aria-label="添加附件">
+            <div className="attach-menu-popover" role="menu" aria-label={t('Add attachment', '添加附件')}>
               <button
                 type="button"
                 role="menuitem"
@@ -579,7 +625,7 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
                   <ImageIcon size={16} />
                 </span>
                 <span className="attach-menu-copy">
-                  <strong>图片</strong>
+                  <strong>{t('Image', '图片')}</strong>
                   <span>PNG / JPG / WebP / GIF · ≤10MB</span>
                 </span>
               </button>
@@ -596,8 +642,8 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
                   <FileText size={16} />
                 </span>
                 <span className="attach-menu-copy">
-                  <strong>文件</strong>
-                  <span>PDF / 日志 / 代码 / 任意文件 · ≤20MB</span>
+                  <strong>{t('File', '文件')}</strong>
+                  <span>{t('PDF / Logs / Code / Any file · ≤20MB', 'PDF / 日志 / 代码 / 任意文件 · ≤20MB')}</span>
                 </span>
               </button>
             </div>
@@ -609,9 +655,9 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
           className={`attach-btn quick-trigger-btn ${quickPromptsOpen ? 'active' : ''}`}
           onClick={toggleQuickPrompts}
           disabled={disabled}
-          aria-label={quickPromptsOpen ? '收起快捷指令' : '展开快捷指令'}
+          aria-label={quickPromptsOpen ? t('Hide quick prompts', '收起快捷指令') : t('Show quick prompts', '展开快捷指令')}
           aria-expanded={quickPromptsOpen}
-          title={quickPromptsOpen ? '收起快捷指令' : '快捷指令'}
+          title={quickPromptsOpen ? t('Hide quick prompts', '收起快捷指令') : t('Quick prompts', '快捷指令')}
         >
           <Zap size={17} />
         </button>
@@ -622,8 +668,8 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
             className={`mic-btn ${recording ? 'recording' : ''}`}
             onClick={() => void toggleRecording()}
             disabled={disabled}
-            aria-label={recording ? '停止录音' : '开始语音输入'}
-            title={recording ? '点击结束说话' : '点击语音输入'}
+            aria-label={recording ? t('Stop recording', '停止录音') : t('Start voice input', '开始语音输入')}
+            title={recording ? t('Tap to finish speaking', '点击结束说话') : t('Tap for voice input', '点击语音输入')}
           >
             {recording ? <MicOff size={19} /> : <Mic size={19} />}
           </button>
@@ -642,10 +688,10 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
           onPaste={handlePaste}
           placeholder={
             isRunning
-              ? '任务运行中，点击右侧停止...'
+              ? t('Agent running — tap Stop...', '任务运行中，点击右侧停止...')
               : showMicButton
-                ? '输入消息，或发图/语音...'
-                : '输入消息，发图片/文件，或用键盘语音...'
+                ? t('Message, attach, or voice...', '输入消息，或发图/语音...')
+                : t('Message, attach, or dictate...', '输入消息，发图片/文件，或用键盘语音...')
           }
         />
 
@@ -654,8 +700,8 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
             type="button"
             className="send-btn stop-mode"
             onClick={onCancelTurn}
-            aria-label="停止任务"
-            title="停止当前任务"
+            aria-label={t('Stop task', '停止任务')}
+            title={t('Stop current task', '停止当前任务')}
           >
             <Square size={15} fill="currentColor" />
           </button>
@@ -665,7 +711,7 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
             className="send-btn"
             disabled={disabled || isUploadingAny || !hasContentToSend}
             onClick={submitCurrentText}
-            aria-label="发送"
+            aria-label={t('Send', '发送')}
           >
             {isUploadingAny ? <Loader2 size={17} className="spin" /> : <Send size={17} />}
           </button>

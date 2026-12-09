@@ -1,4 +1,5 @@
 import type { MessageAttachment } from '@deskpilot/protocol';
+import { tr } from './i18n';
 
 export const MAX_ATTACHMENTS_PER_MESSAGE = 5;
 export const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -167,7 +168,9 @@ export async function fetchTextFilePreview(options: {
   });
   const json = (await res.json()) as TextFilePreviewResponse & { error?: string };
   if (!res.ok) {
-    throw new Error(json.error || `预览文件失败 (HTTP ${res.status})`);
+    throw new Error(
+      json.error || tr(`Failed to preview file (HTTP ${res.status})`, `预览文件失败 (HTTP ${res.status})`),
+    );
   }
   return json;
 }
@@ -217,7 +220,9 @@ export async function cleanupUploadsCache(
     error?: string;
   };
   if (!res.ok) {
-    throw new Error(json.error || `清理失败 (HTTP ${res.status})`);
+    throw new Error(
+      json.error || tr(`Cleanup failed (HTTP ${res.status})`, `清理失败 (HTTP ${res.status})`),
+    );
   }
   return json;
 }
@@ -235,14 +240,19 @@ export async function uploadAttachmentFile(
 ): Promise<MessageAttachment> {
   const { baseUrl, token, file, sessionId, remoteHost } = options;
   if (file.size <= 0) {
-    throw new Error('不能上传空文件');
+    throw new Error(tr('Cannot upload an empty file', '不能上传空文件'));
   }
 
   const visionImg = isImageFile(file);
   const maxBytes = visionImg ? MAX_IMAGE_UPLOAD_BYTES : MAX_FILE_UPLOAD_BYTES;
   if (file.size > maxBytes) {
     const limitMb = Math.round(maxBytes / (1024 * 1024));
-    throw new Error(`${file.name} 超过大小上限（最大 ${limitMb} MB）`);
+    throw new Error(
+      tr(
+        `${file.name} exceeds the size limit (max ${limitMb} MB)`,
+        `${file.name} 超过大小上限（最大 ${limitMb} MB）`,
+      ),
+    );
   }
 
   const cleanBase = baseUrl.replace(/\/+$/, '');
@@ -263,7 +273,7 @@ export async function uploadAttachmentFile(
   });
 
   if (!res.ok) {
-    let errMsg = `上传失败 (HTTP ${res.status})`;
+    let errMsg = tr(`Upload failed (HTTP ${res.status})`, `上传失败 (HTTP ${res.status})`);
     try {
       const data = (await res.json()) as { error?: string };
       if (data.error) errMsg = data.error;

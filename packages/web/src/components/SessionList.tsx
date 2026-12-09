@@ -24,6 +24,7 @@ import type {
   ProviderStatus,
   SessionSummary,
 } from '@deskpilot/protocol';
+import { tr, useI18n, type UiLocale } from '../lib/i18n';
 import type { GroupMode } from '../lib/preferences';
 import type { ConnectionPhase } from '../lib/wsClient';
 
@@ -165,12 +166,19 @@ export function formatModelMeta(
   };
 }
 
-export function formatRelativeTime(ts: number): string {
+export function formatRelativeTime(ts: number, lang?: UiLocale): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return '刚刚';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时前`;
-  return `${Math.floor(diffSec / 86400)}天前`;
+  if (diffSec < 60) return tr('Just now', '刚刚', lang);
+  if (diffSec < 3600) {
+    const mins = Math.floor(diffSec / 60);
+    return tr(`${mins}m ago`, `${mins}分钟前`, lang);
+  }
+  if (diffSec < 86400) {
+    const hrs = Math.floor(diffSec / 3600);
+    return tr(`${hrs}h ago`, `${hrs}小时前`, lang);
+  }
+  const days = Math.floor(diffSec / 86400);
+  return tr(`${days}d ago`, `${days}天前`, lang);
 }
 
 function isCodexScratchPath(cwd: string): boolean {
@@ -181,16 +189,17 @@ function isWorktreePath(cwd: string): boolean {
   return /[\\/]\.(?:code-worktree|worktrees?)[\\/]/i.test(cwd);
 }
 
-function folderBasename(cwd: string): string {
+function folderBasename(cwd: string, lang: UiLocale): string {
   const cleaned = cwd.trim().replace(/[\\/]+$/, '');
-  if (!cleaned) return '未分类';
-  if (isCodexScratchPath(cleaned)) return '临时对话';
+  if (!cleaned) return tr('Uncategorized', '未分类', lang);
+  if (isCodexScratchPath(cleaned)) return tr('Scratchpad', '临时对话', lang);
   const parts = cleaned.split(/[\\/]/);
   return parts[parts.length - 1] || cleaned;
 }
 
 function classifyProjectGroup(
   cwd: string,
+  lang: UiLocale,
   remoteHost?: string,
 ): {
   key: string;
@@ -214,13 +223,18 @@ function classifyProjectGroup(
     };
   }
   if (!cleaned) {
-    return { key: '__uncategorized__', name: '未分类会话', fullPath: '', isVirtual: true };
+    return {
+      key: '__uncategorized__',
+      name: tr('Uncategorized', '未分类会话', lang),
+      fullPath: '',
+      isVirtual: true,
+    };
   }
   if (isCodexScratchPath(cleaned)) {
     return {
       key: '__codex_scratch__',
-      name: '临时对话',
-      tag: 'Codex 沙盒',
+      name: tr('Scratchpad', '临时对话', lang),
+      tag: tr('Codex Sandbox', 'Codex 沙盒', lang),
       fullPath: cleaned,
       isVirtual: true,
     };
@@ -258,6 +272,7 @@ export const SessionList: React.FC<SessionListProps> = ({
   onOverlayOpenChange,
   closeOverlayRef,
 }) => {
+  const { t, lang } = useI18n();
   const [filterProvider, setFilterProvider] = useState<ProviderId | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [pinnedKeys, setPinnedKeys] = useState<string[]>(() => loadPinnedSessionKeys());
@@ -567,7 +582,7 @@ export const SessionList: React.FC<SessionListProps> = ({
   const projectGroups = useMemo<ProjectGroup[]>(() => {
     const map = new Map<string, ProjectGroup>();
     for (const s of filteredSessions) {
-      const info = classifyProjectGroup(s.cwd, s.remoteHost);
+      const info = classifyProjectGroup(s.cwd, lang, s.remoteHost);
       let group = map.get(info.key);
       if (!group) {
         group = {
@@ -604,7 +619,7 @@ export const SessionList: React.FC<SessionListProps> = ({
       if (aUrgent !== bUrgent) return bUrgent - aUrgent;
       return b.latestUpdatedAt - a.latestUpdatedAt;
     });
-  }, [filteredSessions]);
+  }, [filteredSessions, lang]);
 
   const isGroupExpanded = (group: ProjectGroup): boolean => {
     if (search.trim() || statusFilter !== 'all') return true;
@@ -626,10 +641,10 @@ export const SessionList: React.FC<SessionListProps> = ({
   };
 
   const activeChannelName = useMemo(() => {
-    if (filterProvider === 'all') return '全部会话';
+    if (filterProvider === 'all') return t('All Sessions', '全部会话');
     const found = providers.find((p) => p.id === filterProvider);
     return found?.displayName || providerBadgeLabel(filterProvider);
-  }, [filterProvider, providers]);
+  }, [filterProvider, providers, t]);
 
   const activeChannelTotal = useMemo(() => {
     if (filterProvider === 'all') return sessions.length;
@@ -637,13 +652,15 @@ export const SessionList: React.FC<SessionListProps> = ({
   }, [filterProvider, sessions]);
 
   const headerSubtitle = useMemo(() => {
-    if (phase === 'connecting') return '正在连接...';
-    if (phase !== 'connected') return '未连接';
+    if (phase === 'connecting') return t('Connecting...', '正在连接...');
+    if (phase !== 'connected') return t('Disconnected', '未连接');
     if (groupMode === 'project') {
-      return `按项目分组 · ${projectGroups.length} 个项目`;
+      return lang === 'zh'
+        ? `按项目分组 · ${projectGroups.length} 个项目`
+        : `Grouped by project · ${projectGroups.length} ${projectGroups.length === 1 ? 'project' : 'projects'}`;
     }
-    return '按最后活跃时间排序';
-  }, [phase, groupMode, projectGroups.length]);
+    return t('Sorted by last activity', '按最后活跃时间排序');
+  }, [phase, groupMode, projectGroups.length, lang, t]);
 
   const renderSessionCard = (session: SessionSummary, inGroup = false) => {
     const key = `${session.provider}:${session.id}`;
@@ -677,12 +694,12 @@ export const SessionList: React.FC<SessionListProps> = ({
             </span>
             {session.remoteHost && <span className="ssh-badge">SSH</span>}
             {!inGroup && (
-              <span className="session-project-inline">{folderBasename(session.cwd)}</span>
+              <span className="session-project-inline">{folderBasename(session.cwd, lang)}</span>
             )}
           </div>
           <div className="session-item-right">
             {session.status === 'idle' ? (
-              <span className="session-time">{formatRelativeTime(session.updatedAt)}</span>
+              <span className="session-time">{formatRelativeTime(session.updatedAt, lang)}</span>
             ) : (
               <span className={`status-chip status-${session.status}`}>
                 {session.status === 'running' && (
@@ -692,16 +709,16 @@ export const SessionList: React.FC<SessionListProps> = ({
                       <i />
                       <i />
                     </span>
-                    <span>处理中</span>
+                    <span>{t('Running', '处理中')}</span>
                   </>
                 )}
                 {session.status === 'waiting_approval' && (
                   <>
-                    <ShieldAlert size={11} /> 等你审批
+                    <ShieldAlert size={11} /> {t('Approve', '等你审批')}
                   </>
                 )}
-                {session.status === 'waiting_input' && '等你回答'}
-                {session.status === 'error' && '出错'}
+                {session.status === 'waiting_input' && t('Input needed', '等你回答')}
+                {session.status === 'error' && t('Error', '出错')}
               </span>
             )}
             <button
@@ -711,8 +728,8 @@ export const SessionList: React.FC<SessionListProps> = ({
                 e.stopPropagation();
                 togglePinSession(key);
               }}
-              title={isPinned ? '取消置顶' : '置顶会话'}
-              aria-label={isPinned ? '取消置顶' : '置顶会话'}
+              title={isPinned ? t('Unpin session', '取消置顶') : t('Pin session', '置顶会话')}
+              aria-label={isPinned ? t('Unpin session', '取消置顶') : t('Pin session', '置顶会话')}
               aria-pressed={isPinned}
             >
               <Pin size={12} />
@@ -749,7 +766,7 @@ export const SessionList: React.FC<SessionListProps> = ({
                     setSearchOpen(false);
                   }
                 }}
-                placeholder="搜索项目、主机或会话..."
+                placeholder={t('Search projects, hosts, or sessions...', '搜索项目、主机或会话...')}
               />
               {search && (
                 <button
@@ -759,7 +776,7 @@ export const SessionList: React.FC<SessionListProps> = ({
                     setSearch('');
                     searchInputRef.current?.focus();
                   }}
-                  aria-label="清空搜索"
+                  aria-label={t('Clear search', '清空搜索')}
                 >
                   <X size={14} />
                 </button>
@@ -773,7 +790,7 @@ export const SessionList: React.FC<SessionListProps> = ({
                 setSearchOpen(false);
               }}
             >
-              取消
+              {t('Cancel', '取消')}
             </button>
           </div>
         ) : (
@@ -786,8 +803,8 @@ export const SessionList: React.FC<SessionListProps> = ({
                   setModeMenuOpen(false);
                   setDrawerOpen(true);
                 }}
-                title="打开导航侧边栏"
-                aria-label="打开导航侧边栏"
+                title={t('Open navigation drawer', '打开导航侧边栏')}
+                aria-label={t('Open navigation drawer', '打开导航侧边栏')}
               >
                 <Menu size={17} />
                 <span className={`conn-dot drawer-trigger-dot ${phase}`} />
@@ -799,7 +816,7 @@ export const SessionList: React.FC<SessionListProps> = ({
                   setModeMenuOpen(false);
                   setDrawerOpen(true);
                 }}
-                title="切换 Agent 渠道或查看主机状态"
+                title={t('Switch agent channel or check host status', '切换 Agent 渠道或查看主机状态')}
               >
                 <div className="header-channel-title-row">
                   <strong>{activeChannelName}</strong>
@@ -821,8 +838,8 @@ export const SessionList: React.FC<SessionListProps> = ({
                   setModeMenuOpen(false);
                   setSearchOpen(true);
                 }}
-                title="搜索项目或会话"
-                aria-label="搜索项目或会话"
+                title={t('Search projects or sessions', '搜索项目或会话')}
+                aria-label={t('Search projects or sessions', '搜索项目或会话')}
               >
                 <Search size={16} />
               </button>
@@ -832,18 +849,18 @@ export const SessionList: React.FC<SessionListProps> = ({
                   type="button"
                   className={`mode-trigger-btn ${modeMenuOpen ? 'open' : ''}`}
                   onClick={() => setModeMenuOpen((v) => !v)}
-                  title="切换展示模式"
+                  title={t('Switch view mode', '切换展示模式')}
                   aria-haspopup="menu"
                   aria-expanded={modeMenuOpen}
                 >
                   {groupMode === 'project' ? <FolderKanban size={14} /> : <Clock size={14} />}
-                  <span>{groupMode === 'project' ? '项目' : '最近'}</span>
+                  <span>{groupMode === 'project' ? t('Projects', '项目') : t('Recent', '最近')}</span>
                   <ChevronDown size={13} className="mode-trigger-caret" />
                 </button>
 
                 {modeMenuOpen && (
-                  <div className="mode-popover" role="menu" aria-label="展示模式单选">
-                    <div className="mode-popover-header">展示模式（单选）</div>
+                  <div className="mode-popover" role="menu" aria-label={t('View mode', '展示模式单选')}>
+                    <div className="mode-popover-header">{t('View Mode', '展示模式（单选）')}</div>
                     <button
                       type="button"
                       role="menuitemradio"
@@ -856,8 +873,8 @@ export const SessionList: React.FC<SessionListProps> = ({
                     >
                       <span className={`mode-radio-dot ${groupMode === 'recent' ? 'checked' : ''}`} />
                       <div className="mode-popover-text">
-                        <strong>最近会话</strong>
-                        <span>按最后活跃时间倒序展示全部</span>
+                        <strong>{t('Recent Sessions', '最近会话')}</strong>
+                        <span>{t('All sessions ordered by last activity', '按最后活跃时间倒序展示全部')}</span>
                       </div>
                     </button>
                     <button
@@ -872,8 +889,8 @@ export const SessionList: React.FC<SessionListProps> = ({
                     >
                       <span className={`mode-radio-dot ${groupMode === 'project' ? 'checked' : ''}`} />
                       <div className="mode-popover-text">
-                        <strong>项目分组</strong>
-                        <span>按本地与 SSH 目录聚合展示</span>
+                        <strong>{t('By Project', '项目分组')}</strong>
+                        <span>{t('Group by local and SSH folders', '按本地与 SSH 目录聚合展示')}</span>
                       </div>
                     </button>
                   </div>
@@ -885,7 +902,7 @@ export const SessionList: React.FC<SessionListProps> = ({
       </header>
 
       {(providerScopedSessions.length > 0 || statusFilter !== 'all') && (
-        <div className="status-filter-strip" role="tablist" aria-label="按会话状态筛选">
+        <div className="status-filter-strip" role="tablist" aria-label={t('Filter by status', '按会话状态筛选')}>
           <button
             type="button"
             role="tab"
@@ -893,7 +910,7 @@ export const SessionList: React.FC<SessionListProps> = ({
             className={`status-filter-pill ${statusFilter === 'all' ? 'active' : ''}`}
             onClick={() => setStatusFilter('all')}
           >
-            <span>全部</span>
+            <span>{t('All', '全部')}</span>
           </button>
           <button
             type="button"
@@ -902,7 +919,7 @@ export const SessionList: React.FC<SessionListProps> = ({
             className={`status-filter-pill ${statusFilter === 'active' ? 'active' : ''}`}
             onClick={() => setStatusFilter('active')}
           >
-            <span>运行中</span>
+            <span>{t('Running', '运行中')}</span>
             {statusCounts.active > 0 && (
               <span className="filter-pill-badge running">{statusCounts.active}</span>
             )}
@@ -914,7 +931,7 @@ export const SessionList: React.FC<SessionListProps> = ({
             className={`status-filter-pill ${statusFilter === 'waiting' ? 'active' : ''}`}
             onClick={() => setStatusFilter('waiting')}
           >
-            <span>待审批</span>
+            <span>{t('Approval', '待审批')}</span>
             {statusCounts.waiting > 0 && (
               <span className="filter-pill-badge waiting">{statusCounts.waiting}</span>
             )}
@@ -927,7 +944,7 @@ export const SessionList: React.FC<SessionListProps> = ({
             onClick={() => setStatusFilter('pinned')}
           >
             <Pin size={11} />
-            <span>已置顶</span>
+            <span>{t('Pinned', '已置顶')}</span>
             {statusCounts.pinned > 0 && (
               <span className="filter-pill-badge">{statusCounts.pinned}</span>
             )}
@@ -958,10 +975,10 @@ export const SessionList: React.FC<SessionListProps> = ({
             />
             <span>
               {refreshing
-                ? '正在同步最新会话...'
+                ? t('Syncing latest sessions...', '正在同步最新会话...')
                 : pullDistance >= PULL_THRESHOLD
-                  ? '释放立即刷新'
-                  : '下拉刷新会话列表'}
+                  ? t('Release to refresh', '释放立即刷新')
+                  : t('Pull down to refresh', '下拉刷新会话列表')}
             </span>
           </div>
         </div>
@@ -971,16 +988,17 @@ export const SessionList: React.FC<SessionListProps> = ({
             <p>
               {filterProvider !== 'all' &&
               !providers.find((p) => p.id === filterProvider)?.available
-                ? providers.find((p) => p.id === filterProvider)?.reason || '该 Agent 未安装'
+                ? providers.find((p) => p.id === filterProvider)?.reason ||
+                  t('This agent is not installed', '该 Agent 未安装')
                 : statusFilter === 'active'
-                  ? '当前没有正在运行中的会话'
+                  ? t('No running sessions right now', '当前没有正在运行中的会话')
                   : statusFilter === 'waiting'
-                    ? '当前没有等待审批或回答的会话'
+                    ? t('No sessions waiting for approval or input', '当前没有等待审批或回答的会话')
                     : statusFilter === 'pinned'
-                      ? '暂无置顶会话，点击任意会话右上角的图钉即可置顶'
+                      ? t('No pinned sessions yet. Tap the pin icon on any session card.', '暂无置顶会话，点击任意会话右上角的图钉即可置顶')
                       : search.trim()
-                        ? '没有匹配当前关键词的项目或会话'
-                        : '暂无会话，点击左上角菜单中的「新建远程 Agent 会话」开始任务'}
+                        ? t('No matching projects or sessions', '没有匹配当前关键词的项目或会话')
+                        : t('No sessions yet. Open the top-left menu and tap "New Agent Session".', '暂无会话，点击左上角菜单中的「新建远程 Agent 会话」开始任务')}
             </p>
           </div>
         ) : groupMode === 'recent' ? (
@@ -993,7 +1011,7 @@ export const SessionList: React.FC<SessionListProps> = ({
               <div className="pinned-section">
                 <div className="pinned-section-head">
                   <Pin size={12} />
-                  <span>置顶会话</span>
+                  <span>{t('Pinned', '置顶会话')}</span>
                   <span className="project-count">{pinnedHighlightSessions.length}</span>
                 </div>
                 <div className="pinned-section-list">
@@ -1023,16 +1041,16 @@ export const SessionList: React.FC<SessionListProps> = ({
                             {group.tag && <span className="project-tag">{group.tag}</span>}
                             <span className="project-count">{group.sessions.length}</span>
                             {group.hasWaiting && (
-                              <span className="group-dot waiting" title="待确认" />
+                              <span className="group-dot waiting" title={t('Pending approval', '待确认')} />
                             )}
                             {group.hasRunning && (
-                              <span className="group-running-pill" title="组内有任务正在处理">
+                              <span className="group-running-pill" title={t('Task running in project', '组内有任务正在处理')}>
                                 <span className="running-wave" aria-hidden="true">
                                   <i />
                                   <i />
                                   <i />
                                 </span>
-                                <span>处理中</span>
+                                <span>{t('Running', '处理中')}</span>
                               </span>
                             )}
                           </div>
@@ -1041,7 +1059,7 @@ export const SessionList: React.FC<SessionListProps> = ({
                               {group.latestSession.title}
                             </span>
                             <span className="project-preview-time">
-                              {formatRelativeTime(group.latestUpdatedAt)}
+                              {formatRelativeTime(group.latestUpdatedAt, lang)}
                             </span>
                           </div>
                         </div>
@@ -1057,8 +1075,8 @@ export const SessionList: React.FC<SessionListProps> = ({
                               group.latestSession.provider,
                             )
                           }
-                          title={`在 ${group.name} 中新建会话`}
-                          aria-label={`在 ${group.name} 中新建会话`}
+                          title={t(`New session in ${group.name}`, `在 ${group.name} 中新建会话`)}
+                          aria-label={t(`New session in ${group.name}`, `在 ${group.name} 中新建会话`)}
                         >
                           <Plus size={14} />
                         </button>
@@ -1087,7 +1105,7 @@ export const SessionList: React.FC<SessionListProps> = ({
       {/* Collapsible Left Navigation Drawer */}
       <div className={`nav-drawer-root ${drawerOpen ? 'open' : ''}`} aria-hidden={!drawerOpen}>
         <div className="nav-drawer-backdrop" onClick={() => setDrawerOpen(false)} />
-        <div className="nav-drawer-panel" role="dialog" aria-label="DeskPilot 导航侧边栏">
+        <div className="nav-drawer-panel" role="dialog" aria-label={t('DeskPilot navigation drawer', 'DeskPilot 导航侧边栏')}>
           <div className="nav-drawer-brand">
             <div className="nav-drawer-brand-left">
               <span className="nav-drawer-logo">DP</span>
@@ -1097,7 +1115,7 @@ export const SessionList: React.FC<SessionListProps> = ({
               type="button"
               className="icon-btn"
               onClick={() => setDrawerOpen(false)}
-              aria-label="关闭侧边栏"
+              aria-label={t('Close drawer', '关闭侧边栏')}
             >
               <X size={16} />
             </button>
@@ -1108,19 +1126,21 @@ export const SessionList: React.FC<SessionListProps> = ({
               <div className="drawer-host-top">
                 <div className="drawer-host-name">
                   <span className={`conn-dot ${phase}`} />
-                  <strong>{hostName || '本机电脑'}</strong>
+                  <strong>{hostName || t('Local Host', '本机电脑')}</strong>
                 </div>
                 <span className={`drawer-host-pill ${phase}`}>
                   {phase === 'connected'
-                    ? '在线'
+                    ? t('Online', '在线')
                     : phase === 'connecting'
-                      ? '连接中'
-                      : '离线'}
+                      ? t('Connecting', '连接中')
+                      : t('Offline', '离线')}
                 </span>
               </div>
               <div className="drawer-host-meta">
                 <span>
-                  {availableProviders.length} 个 Agent 在线{hasAnySsh ? ' · 含 SSH' : ''}
+                  {lang === 'zh'
+                    ? `${availableProviders.length} 个 Agent 在线${hasAnySsh ? ' · 含 SSH' : ''}`
+                    : `${availableProviders.length} ${availableProviders.length === 1 ? 'agent' : 'agents'} online${hasAnySsh ? ' · SSH' : ''}`}
                 </span>
                 {typeof latencyMs === 'number' && (
                   <span className="drawer-host-rtt">{latencyMs}ms</span>
@@ -1136,7 +1156,7 @@ export const SessionList: React.FC<SessionListProps> = ({
                   }}
                 >
                   <RefreshCw size={13} className={refreshing ? 'ptr-icon spinning' : undefined} />
-                  <span>{refreshing ? '同步中...' : '刷新列表'}</span>
+                  <span>{refreshing ? t('Syncing...', '同步中...') : t('Refresh', '刷新列表')}</span>
                 </button>
                 <button
                   type="button"
@@ -1147,14 +1167,14 @@ export const SessionList: React.FC<SessionListProps> = ({
                   }}
                 >
                   <Settings size={13} />
-                  <span>连接与设置</span>
+                  <span>{t('Settings', '连接与设置')}</span>
                 </button>
               </div>
             </div>
           </div>
 
           <div className="nav-drawer-channels">
-            <div className="nav-drawer-label">Agent 渠道</div>
+            <div className="nav-drawer-label">{t('Agent Channels', 'Agent 渠道')}</div>
             <button
               type="button"
               className={`drawer-channel-item ${filterProvider === 'all' ? 'active' : ''}`}
@@ -1165,7 +1185,7 @@ export const SessionList: React.FC<SessionListProps> = ({
             >
               <span className="drawer-channel-left">
                 <span className="p-dot p-dot-all" />
-                <span className="drawer-channel-name">全部会话</span>
+                <span className="drawer-channel-name">{t('All Sessions', '全部会话')}</span>
               </span>
               <span className="drawer-channel-badge">{sessions.length}</span>
             </button>
@@ -1191,12 +1211,12 @@ export const SessionList: React.FC<SessionListProps> = ({
                     <span className="drawer-channel-name-wrap">
                       <span className="drawer-channel-name">{p.displayName}</span>
                       {p.version && /SSH:/i.test(p.version) && (
-                        <span className="drawer-channel-sub">含 SSH 远端</span>
+                        <span className="drawer-channel-sub">{t('Includes SSH', '含 SSH 远端')}</span>
                       )}
                     </span>
                   </span>
                   <span className="drawer-channel-badge">
-                    {p.available ? count : '未装'}
+                    {p.available ? count : t('N/A', '未装')}
                   </span>
                 </button>
               );
@@ -1211,7 +1231,7 @@ export const SessionList: React.FC<SessionListProps> = ({
               disabled={availableProviders.length === 0}
             >
               <Plus size={15} />
-              <span>新建远程 Agent 会话</span>
+              <span>{t('New Agent Session', '新建远程 Agent 会话')}</span>
             </button>
           </div>
         </div>
@@ -1222,7 +1242,7 @@ export const SessionList: React.FC<SessionListProps> = ({
           <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>
-                <Sparkles size={17} /> 新建远程 Agent 会话
+                <Sparkles size={17} /> {t('New Agent Session', '新建远程 Agent 会话')}
               </h3>
               <button type="button" className="icon-btn" onClick={() => setCreating(false)}>
                 <X size={18} />
@@ -1230,7 +1250,7 @@ export const SessionList: React.FC<SessionListProps> = ({
             </div>
             <form className="modal-form" onSubmit={handleCreateSubmit}>
               <label>
-                <span>选择 Agent</span>
+                <span>{t('Select Agent', '选择 Agent')}</span>
                 <div className="provider-radio-grid">
                   {availableProviders.map((p) => (
                     <button
@@ -1243,7 +1263,7 @@ export const SessionList: React.FC<SessionListProps> = ({
                       }}
                     >
                       <strong>{p.displayName}</strong>
-                      <span>{p.version || '就绪'}</span>
+                      <span>{p.version || t('Ready', '就绪')}</span>
                     </button>
                   ))}
                 </div>
@@ -1252,7 +1272,7 @@ export const SessionList: React.FC<SessionListProps> = ({
               {selectedProviderModels.length > 0 && (
                 <div className="modal-model-grid">
                   <label>
-                    <span>模型（Model）</span>
+                    <span>{t('Model', '模型（Model）')}</span>
                     <select
                       className="modal-select"
                       value={newModel}
@@ -1269,11 +1289,11 @@ export const SessionList: React.FC<SessionListProps> = ({
                         }
                       }}
                     >
-                      <option value="">默认模型</option>
+                      <option value="">{t('Default model', '默认模型')}</option>
                       {selectedProviderModels.map((m) => (
                         <option key={m.id} value={m.id}>
                           {m.displayName}
-                          {m.isDefault ? '（默认）' : ''}
+                          {m.isDefault ? t(' (Default)', '（默认）') : ''}
                         </option>
                       ))}
                     </select>
@@ -1282,14 +1302,14 @@ export const SessionList: React.FC<SessionListProps> = ({
                   {selectedModelOption?.supportedEfforts &&
                     selectedModelOption.supportedEfforts.length > 0 && (
                       <label>
-                        <span>推理等级（Reasoning Effort）</span>
+                        <span>{t('Reasoning Effort', '推理等级（Reasoning Effort）')}</span>
                         <div className="effort-pills-row">
                           <button
                             type="button"
                             className={`effort-pill-btn ${newEffort === '' ? 'active' : ''}`}
                             onClick={() => setNewEffort('')}
                           >
-                            默认
+                            {t('Default', '默认')}
                           </button>
                           {selectedModelOption.supportedEfforts.map((ef) => (
                             <button
@@ -1310,34 +1330,34 @@ export const SessionList: React.FC<SessionListProps> = ({
               <label>
                 <span>
                   {newRemoteHost && (newProvider === 'codex' || newProvider === 'antigravity')
-                    ? `SSH (${newRemoteHost}) 远端项目目录（cwd）`
-                    : '电脑项目工作目录（cwd）'}
+                    ? t(`SSH (${newRemoteHost}) Remote Directory (cwd)`, `SSH (${newRemoteHost}) 远端项目目录（cwd）`)
+                    : t('Working Directory (cwd)', '电脑项目工作目录（cwd）')}
                 </span>
                 <input
                   type="text"
                   value={newCwd}
                   onChange={(e) => setNewCwd(e.target.value)}
-                  placeholder="例如：d:\dev_workspace\my-project"
+                  placeholder={t('e.g. ~/projects/my-app', '例如：d:\\dev_workspace\\my-project')}
                   required
                 />
               </label>
 
               <label>
-                <span>首条指令（可选，留空仅创建会话）</span>
+                <span>{t('Initial Prompt (Optional)', '首条指令（可选，留空仅创建会话）')}</span>
                 <textarea
                   rows={3}
                   value={newPrompt}
                   onChange={(e) => setNewPrompt(e.target.value)}
-                  placeholder="例如：检查一下 git status 并总结最近改动"
+                  placeholder={t('e.g. Check git status and summarize recent changes', '例如：检查一下 git status 并总结最近改动')}
                 />
               </label>
 
               <div className="modal-actions">
                 <button type="button" className="btn-ghost" onClick={() => setCreating(false)}>
-                  取消
+                  {t('Cancel', '取消')}
                 </button>
                 <button type="submit" className="btn-primary">
-                  立即启动
+                  {t('Start Session', '立即启动')}
                 </button>
               </div>
             </form>

@@ -1,131 +1,134 @@
 # DeskPilot
 
+**English** | [简体中文](./README.zh-CN.md)
+
 [![npm version](https://img.shields.io/npm/v/deskpilot-cli?color=0ea5e9&label=npm)](https://www.npmjs.com/package/deskpilot-cli)
 [![npm downloads](https://img.shields.io/npm/dm/deskpilot-cli?color=10b981&label=downloads)](https://www.npmjs.com/package/deskpilot-cli)
 [![license](https://img.shields.io/github/license/junnova/DeskPilot?color=6366f1)](https://github.com/junnova/DeskPilot/blob/main/LICENSE)
-[![node](https://img.shields.io/badge/node-%3E%3D20.10-339933)](#1-前置准备)
+[![node](https://img.shields.io/badge/node-%3E%3D20.10-339933)](#1-prerequisites)
 
-> **离开电脑也能随时操控 AI 写代码：用手机远程管理本机及 SSH 主机上的 Antigravity / Codex / Claude Code**  
-> 纯本地自托管 · 复用本机订阅账号（无需 API Key）· 手机免装 App 扫码直连
+> **Control your AI coding agents from your phone — monitor, steer, and approve Antigravity, Codex, and Claude Code on your desktop & SSH servers.**  
+> 100% local & self-hosted · Reuses your existing subscriptions (no API keys) · Zero-install mobile PWA via QR scan
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/junnova/DeskPilot/main/docs/screenshots/demo.gif" alt="DeskPilot 移动端实机演示" width="340" />
+  <img src="https://raw.githubusercontent.com/junnova/DeskPilot/main/docs/screenshots/demo-en.gif" alt="DeskPilot mobile demo" width="340" />
   <br />
-  <sub>左侧导航与多 Agent 聚合 · 文件 Diff 审批 · 流式对话 · 会中切模型/推理等级 · 只读 Git 改动 · 快捷指令</sub>
+  <sub>Multi-Agent Sidebar · File Diff Approvals · Streaming Chat · Live Model/Effort Switching · Read-Only Git Review · Quick Prompts</sub>
 </p>
 
-> ⚡ **30 秒免配置试玩**：无需安装或登录任何 Agent，终端运行一行命令即可在手机上体验完整交互界面：
+> ⚡ **30-Second Zero-Setup Demo**: Try the full mobile experience without installing or signing into any agent CLI:
 > ```bash
 > npx deskpilot-cli --demo
 > ```
 
-## 核心亮点
+## Highlights
 
-- **一码直连，零装包**：终端扫码即开移动端 PWA（支持添加到主屏幕），自动持久化令牌，下次秒连。
-- **多 Agent & SSH 聚合**：统一管理本机与免密 SSH 主机上的 **Antigravity**、**Codex**、**Claude Code**，支持状态筛选、置顶与**会中动态切换模型 / 推理等级 / Claude 权限模式**。
-- **可视化 Diff 与 Git Review**：审批卡片和工具步骤直接渲染红删绿增 Diff；顶栏一键打开只读 **「Git 改动」抽屉** 随时审查改动。
-- **图文、文件与快捷输入**：支持手机发图/发文件（不污染 `git status`）、Markdown/日志只读预览、按会话草稿隔离、⚡ 快捷 Prompt 胶囊与系统/云端语音输入。
-- **离屏推送直达**：支持 **Bark / ntfy / 飞书 / Telegram / Webhook** 推送，附带 15 分钟单次有效跳转票据，飞书内置浏览器也能免输令牌一键直达会话。
-- **7×24 稳健运行**：任务生命周期归电脑（锁屏不断）；公网隧道支持断线自动重连，并提供 `deskpilot daemon` 后台静默与开机自启。
+- **Scan Once, Zero App Install**: Scan the terminal QR code to open the mobile-first PWA (installable to your home screen, auto English/Chinese UI). Tokens persist locally for instant reconnects.
+- **Multi-Agent & SSH Hub**: Manage **Antigravity**, **Codex**, and **Claude Code** sessions across your local machine and SSH hosts in one feed — with status filters, pinning, and **live mid-session switching for models, reasoning effort, and Claude permission modes**.
+- **Visual Diffs & Git Review**: Approval cards and tool steps render color-coded unified diffs; tap the top-bar **Git Changes drawer** anytime for a read-only working tree review.
+- **Images, Files & Mobile Ergonomics**: Upload screenshots or files from your phone (stored outside your repo so `git status` stays clean), preview Markdown/logs read-only, enjoy per-session drafts, ⚡ quick-prompt chips, and keyboard or cloud voice dictation.
+- **Off-Screen Push Notifications**: Get lock-screen alerts via **ntfy / Telegram / Bark / Feishu / Webhook** with a single-use 15-minute jump ticket so tapping a notification opens the exact session without exposing your main token.
+- **Built for 24/7 Runs**: Tasks run on your computer (locking your phone never interrupts them). Public HTTPS tunnels auto-reconnect via a built-in watchdog, and `deskpilot daemon` handles background execution & login autostart.
 
-## 为什么选 DeskPilot？
+## Why DeskPilot?
 
-| 维度 | DeskPilot | 手机 SSH 终端（如 Termius） | 单一 Agent 官方远程方案 |
+| Capability | DeskPilot | Mobile SSH Client (e.g. Termius) | Single-Agent Official Remote |
 | :--- | :--- | :--- | :--- |
-| **多 Agent & 多机聚合** | ✅ Antigravity + Codex + Claude Code + SSH 远端一屏管理 | ⚠️ 需手敲命令切 tmux / 会话 | ❌ 仅限单一生态 |
-| **订阅复用（零 API Key）** | ✅ 直接复用本机已登录订阅账号 | ✅ 复用本机登录态 | ✅ 复用对应订阅 |
-| **手机小屏与 Diff 审批** | ✅ 移动端 PWA、红绿 Diff 卡片、只读 Git 改动抽屉 | ❌ 小屏敲命令、纯文本 Diff 难阅读 | ⚠️ 体验随客户端而异 |
-| **离屏提醒直达** | ✅ 飞书 / Bark / ntfy / Telegram，点开免输 Token 直达 | ❌ 锁屏易断线、无审批推送 | ⚠️ 推送渠道受限 |
-| **隐私与可控性** | ✅ 纯本地自托管、MIT 开源、无中心中转服务器 | ✅ 直连主机 | ❌ 依赖官方云端中转 |
+| **Multi-Agent & SSH Aggregation** | ✅ Antigravity + Codex + Claude Code + SSH hosts in one feed | ⚠️ Manual tmux / terminal juggling | ❌ Locked to one vendor |
+| **Reuse Existing Subscriptions** | ✅ Uses your local CLI logins — zero extra API keys | ✅ Uses local logins | ✅ Uses that vendor's plan |
+| **Mobile UX & Diff Approvals** | ✅ Mobile PWA, red/green Diff cards, read-only Git drawer | ❌ Tiny terminal, hard-to-read raw diffs | ⚠️ Varies by client |
+| **Off-Screen Push Deep Links** | ✅ ntfy / Telegram / Bark / Feishu with one-tap session jump | ❌ Drops on lock screen, no alerts | ⚠️ Limited channels |
+| **Privacy & Control** | ✅ 100% self-hosted, MIT open source, no central relay server | ✅ Direct connection | ❌ Cloud-relayed |
 
 ---
 
-## 快速开始
+## Quick Start
 
-### 1. 前置准备
+### 1. Prerequisites
 
 - **Node.js `>= 20.10`**
-- **至少安装并登录 1 个 Agent CLI**（复用本机账号，无需额外 API Key）：
+- **At least one Agent CLI installed and logged in** (DeskPilot reuses your local subscription — no API keys needed):
 
-| Agent | 安装与自检 | 备注 |
+| Agent | Install & Verify | Notes |
 | :--- | :--- | :--- |
-| **Antigravity (`agy`)** | 参考 [官方文档](https://antigravity.google/docs/cli/reference) 安装并登录，`agy --version` | 桌面端可看历史；手机发消息需安装 `agy` CLI |
-| **Codex (`codex`)** | `npm install -g @openai/codex` 并运行 `codex` 登录 | 双向同步线程，支持命令/文件 Diff 审批 |
-| **Claude Code (`claude`)** | `npm install -g @anthropic-ai/claude-code` 并运行 `claude` 登录 | 双向同步会话，支持权限模式切换 |
+| **Antigravity (`agy`)** | Install & log in via the [official docs](https://antigravity.google/docs/cli/reference), verify with `agy --version` | View desktop history live; sending from phone uses `agy` CLI |
+| **Codex (`codex`)** | `npm install -g @openai/codex` then run `codex` to sign in | Two-way thread sync, command & file diff approvals |
+| **Claude Code (`claude`)** | `npm install -g @anthropic-ai/claude-code` then run `claude` to sign in | Two-way session sync, live permission mode switching |
 
-### 2. 安装并启动
+### 2. Install & Run
 
-**第一步：安装 `cloudflared`（强烈推荐，5G 公网远程稳定必备）**
+**Step 1: Install `cloudflared` (strongly recommended for reliable 5G remote access)**
 
-免费、无需注册即可用 Cloudflare Quick Tunnel（无时长限制、办公网更稳；未安装时会自动降级为 60 分钟限时的 Pinggy 兜底）：
+Free with no account required via Cloudflare Quick Tunnel (no session time limit and works well behind strict firewalls; if absent, DeskPilot falls back to Pinggy's 60-minute free tunnel):
 
 ```bash
-# Windows（安装后重开终端生效）
-winget install --id Cloudflare.cloudflared
-
 # macOS
 brew install cloudflared
+
+# Windows (reopen terminal after installing)
+winget install --id Cloudflare.cloudflared
 ```
 
-**第二步：安装并启动 DeskPilot**
+**Step 2: Install and start DeskPilot**
 
 ```bash
 npm install -g deskpilot-cli
 deskpilot --tunnel
 ```
 
-启动后用手机相机扫描终端二维码即可直接操控（也可免安装体验：`npx deskpilot-cli --tunnel`）。
+Scan the QR code printed in your terminal with your phone camera to connect right away (or run without global install via `npx deskpilot-cli --tunnel`).
 
 ---
 
-## 常用命令速查
+## Command Cheatsheet
 
-| 场景 | 命令 |
+| Use Case | Command |
 | :--- | :--- |
-| **5G 公网远程控制（推荐）** | `deskpilot --tunnel` |
-| **局域网 Wi-Fi 直连** | `deskpilot` |
-| **绑定自有域名（永久地址）** | `deskpilot setup-tunnel` |
-| **后台静默运行 / 查看状态 / 停止** | `deskpilot daemon start --tunnel` / `status` / `stop` / `logs` |
-| **注册 / 取消开机自启（Win/macOS/Linux）** | `deskpilot daemon install --tunnel` / `uninstall` |
-| **额外挂载 SSH 远端主机** | `deskpilot --tunnel --ssh-hosts dev-server,gpu-box` |
-| **Tailscale 私有内网直连** | `deskpilot --tailscale` |
-| **重置访问令牌** | `deskpilot --reset-token` |
+| **5G remote access via HTTPS tunnel (Recommended)** | `deskpilot --tunnel` |
+| **Local Wi-Fi / LAN direct access** | `deskpilot` |
+| **Bind your own custom domain (permanent URL)** | `deskpilot setup-tunnel` |
+| **Run silently in background / status / stop / logs** | `deskpilot daemon start --tunnel` / `status` / `stop` / `logs` |
+| **Install / remove login autostart (Win/macOS/Linux)** | `deskpilot daemon install --tunnel` / `uninstall` |
+| **Mount extra SSH remote hosts** | `deskpilot --tunnel --ssh-hosts dev-server,gpu-box` |
+| **Tailscale private network access** | `deskpilot --tailscale` |
+| **Force CLI language (`en` or `zh`)** | `deskpilot --lang en` (auto-detected by default) |
+| **Rotate access token** | `deskpilot --reset-token` |
 
 ---
 
-## 进阶配置与常见问题
+## Advanced Setup & FAQ
 
 <details>
-<summary><strong>离屏推送提醒（飞书 / Bark / ntfy / Telegram / Webhook）</strong></summary>
+<summary><strong>Off-Screen Push Alerts (ntfy / Telegram / Bark / Feishu / Webhook)</strong></summary>
 
-1. 手机打开 DeskPilot → 左上角 ☰ → **设置** → 展开 **「离屏推送提醒（锁屏可达）」**。
-2. 选择常用渠道（iPhone 推荐 **Bark**，全平台推荐 **飞书自定义机器人** 或 **ntfy**）粘贴地址，保存并点击 **「测试推送」** 即可。
-3. 飞书机器人安全设置可留空，或仅勾选 **自定义关键词** 填入 `DeskPilot`（无需勾选 IP 白名单与签名校验）。
-4. 建议勾选 **「仅手机未连接时推送」**，仅在锁屏或切出页面后提醒。
+1. Open DeskPilot on your phone → top-left ☰ → **Settings** → expand **Off-Screen Push Alerts**.
+2. Choose a channel (**ntfy** works cross-platform, **Telegram Bot** adds an inline open button, **Bark** supports iOS time-sensitive notifications), paste your endpoint/credentials, save, and tap **Send Test**.
+3. Enable **Only push when phone is disconnected** to avoid duplicate notifications while actively watching.
+4. For Feishu/Lark bots, security settings can be left empty or configured with custom keyword `DeskPilot`.
 
 </details>
 
 <details>
-<summary><strong>绑定个人固定域名 & 多台电脑切换</strong></summary>
+<summary><strong>Permanent Custom Domain & Multi-Machine Switching</strong></summary>
 
-1. 确保已安装 `cloudflared`，且域名已免费托管在 Cloudflare DNS（支持任意注册商购买的域名，无需转入）。
-2. 每台电脑各自执行一次 `deskpilot setup-tunnel`（例如公司绑定 `work.example.com`，家里绑定 `home.example.com`）。
-3. 之后运行 `deskpilot --tunnel`（或 `deskpilot daemon install --tunnel`）即自动启用永久 HTTPS 域名，手机设置页可一键切换多台电脑。
-
-</details>
-
-<details>
-<summary><strong>常见问题（同步机制 / 语音输入 / 附件位置 / 安全说明）</strong></summary>
-
-- **上下文同步**：Codex 与 Claude Code 100% 双向同步；Antigravity CLI 会话完全同步，桌面端会话支持实时查看并在手机追问时由 `agy` CLI 接力执行。
-- **语音输入**：默认推荐使用手机输入法自带语音（中英混说与术语更准）；在电脑终端配置 `OPENAI_API_KEY` 或 `GEMINI_API_KEY` 后，会自动解锁应用内 🎤 录音转写与语音口令。
-- **附件与缓存**：上传的图片（≤10 MB）与文件（≤20 MB）统一存放在 `~/.deskpilot/uploads/`（SSH 会话存远端同路径），**不污染项目 `git status`**；启动时自动清理 14 天前旧文件，也可在设置页一键清空。
-- **安全架构**：纯本地自托管、无中心中转服务器；访问令牌保存于 `~/.deskpilot/config.json`（`0600`），鉴权采用恒定时间比对与防爆破限流，推送链接仅携带 15 分钟单次跳转票据，不泄露主 Token。
+1. Make sure `cloudflared` is installed and your domain uses free Cloudflare DNS (any registrar works — no domain transfer required).
+2. Run `deskpilot setup-tunnel` once per computer (e.g. `work.example.com` at the office and `home.example.com` at home).
+3. Future `deskpilot --tunnel` (or `deskpilot daemon install --tunnel`) runs automatically bind your permanent HTTPS URL, and you can switch between saved computers inside mobile Settings.
 
 </details>
 
 <details>
-<summary><strong>从源码构建 & 项目结构</strong></summary>
+<summary><strong>FAQ (Sync / Voice Input / Attachments / Security)</strong></summary>
+
+- **Session Sync**: Codex and Claude Code sync bidirectionally. Antigravity CLI sessions sync both ways; desktop sessions stream live and seamlessly hand off follow-ups to `agy` CLI.
+- **Voice Input**: Your phone keyboard's native dictation works out of the box. Setting `OPENAI_API_KEY` or `GEMINI_API_KEY` in the bridge environment unlocks in-app 🎤 cloud transcription and voice command routing (`stop task`, `new session`, `switch to ...`).
+- **Attachments & Cache**: Uploaded images (≤10 MB) and files (≤20 MB) are saved under `~/.deskpilot/uploads/` (or the same path on SSH hosts) so your repo's `git status` stays untouched. Files older than 14 days are auto-pruned on startup, or clear anytime in Settings.
+- **Security**: Purely self-hosted with no central relay server. Access tokens are stored in `~/.deskpilot/config.json` (`0600`) with constant-time verification and brute-force rate limiting. Push deep links carry single-use 15-minute jump tickets instead of your main token.
+
+</details>
+
+<details>
+<summary><strong>Build from Source & Project Layout</strong></summary>
 
 ```bash
 git clone https://github.com/junnova/DeskPilot.git
@@ -136,18 +139,18 @@ pnpm start -- --tunnel
 
 ```text
 deskpilot/
-├── packages/protocol/  # 统一 WebSocket JSON 协议与领域类型
-├── packages/bridge/    # deskpilot-cli 本地守护、隧道、推送、Git 与多 Agent Adapters
-└── packages/web/       # 内嵌移动端优先 PWA（React + Vite + TypeScript）
+├── packages/protocol/  # Shared WebSocket JSON protocol & domain types
+├── packages/bridge/    # deskpilot-cli daemon, tunnels, push, Git & agent adapters
+└── packages/web/       # Embedded mobile-first PWA (React + Vite + TypeScript)
 ```
 
 </details>
 
 ---
 
-## 反馈与交流
+## Feedback & Community
 
-如果 DeskPilot 帮你省下了守在电脑前等 Agent 跑完的时间，欢迎点一个 ⭐ Star 支持！  
-遇到兼容问题、有新 Agent 适配想法或功能建议，欢迎直接提交 [Issue](https://github.com/junnova/DeskPilot/issues) 或发起 [Discussions](https://github.com/junnova/DeskPilot/discussions)。
+If DeskPilot saves you from hovering over your desk waiting for an agent run to finish, consider dropping a ⭐ Star!  
+Found a compatibility issue, want a new agent adapter, or have a feature idea? Open an [Issue](https://github.com/junnova/DeskPilot/issues) or start a [Discussion](https://github.com/junnova/DeskPilot/discussions).
 
 MIT © [junnova](https://github.com/junnova)

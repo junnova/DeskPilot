@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { useI18n } from '../lib/i18n';
 
 export interface DiffLineItem {
   kind: 'meta' | 'hunk' | 'add' | 'del' | 'ctx';
@@ -55,10 +56,11 @@ interface DiffViewProps {
 }
 
 export const DiffView: React.FC<DiffViewProps> = React.memo(({ diff, truncated, compact }) => {
+  const { t } = useI18n();
   const lines = useMemo(() => parseDiffLines(diff), [diff]);
 
   if (lines.length === 0) {
-    return <div className="diff-empty">无文本差异内容</div>;
+    return <div className="diff-empty">{t('No text diff available', '无文本差异内容')}</div>;
   }
 
   return (
@@ -73,7 +75,9 @@ export const DiffView: React.FC<DiffViewProps> = React.memo(({ diff, truncated, 
         </code>
       </div>
       {truncated && (
-        <div className="diff-truncated-note">差异内容较长，已截断显示前部分内容</div>
+        <div className="diff-truncated-note">
+          {t('Diff is large — showing the first portion only', '差异内容较长，已截断显示前部分内容')}
+        </div>
       )}
     </div>
   );

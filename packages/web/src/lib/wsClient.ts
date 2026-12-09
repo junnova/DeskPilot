@@ -3,6 +3,7 @@ import {
   type ClientMessage,
   type ServerMessage,
 } from '@deskpilot/protocol';
+import { tr } from './i18n';
 
 export interface SavedHost {
   id: string;
@@ -97,7 +98,10 @@ export class DeskPilotWsClient {
     try {
       ws = new WebSocket(toWebSocketUrl(this.baseUrl));
     } catch (err) {
-      this.callbacks.onPhaseChange('error', err instanceof Error ? err.message : '无效的连接地址');
+      this.callbacks.onPhaseChange(
+        'error',
+        err instanceof Error ? err.message : tr('Invalid server URL', '无效的连接地址'),
+      );
       return;
     }
     this.ws = ws;
@@ -131,7 +135,10 @@ export class DeskPilotWsClient {
         const rtt = Math.max(1, Date.now() - msg.ts);
         this.callbacks.onLatency?.(rtt);
       } else if (msg.type === 'error' && msg.code === 'unauthorized') {
-        this.callbacks.onPhaseChange('unauthorized', '访问令牌无效，请重新扫码或核对 Token');
+        this.callbacks.onPhaseChange(
+          'unauthorized',
+          tr('Invalid access token. Scan the QR code again or check your token.', '访问令牌无效，请重新扫码或核对 Token'),
+        );
         this.dispose();
         return;
       }
@@ -145,14 +152,23 @@ export class DeskPilotWsClient {
       this.stopHeartbeat();
       if (this.disposed) return;
       if (ev.code === 4001) {
-        this.callbacks.onPhaseChange('unauthorized', '访问令牌无效，请重新扫码或核对 Token');
+        this.callbacks.onPhaseChange(
+          'unauthorized',
+          tr('Invalid access token. Scan the QR code again or check your token.', '访问令牌无效，请重新扫码或核对 Token'),
+        );
         return;
       }
       if (ev.code === 4002) {
-        this.callbacks.onPhaseChange('error', '协议版本不匹配，请刷新页面');
+        this.callbacks.onPhaseChange(
+          'error',
+          tr('Protocol version mismatch. Please reload the page.', '协议版本不匹配，请刷新页面'),
+        );
         return;
       }
-      this.callbacks.onPhaseChange('connecting', '连接已断开，正在自动重连...');
+      this.callbacks.onPhaseChange(
+        'connecting',
+        tr('Disconnected. Reconnecting automatically...', '连接已断开，正在自动重连...'),
+      );
       this.scheduleReconnect();
     };
 

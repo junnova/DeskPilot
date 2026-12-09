@@ -99,10 +99,27 @@ describe('tunnel auto order and failure advice', () => {
       ],
       hasCloudflared: false,
       platform: 'win32',
+      locale: 'zh',
     });
     expect(tips.some((t) => t.includes('443 端口 SSH'))).toBe(true);
     expect(tips.some((t) => t.includes('winget install Cloudflare.cloudflared'))).toBe(true);
     expect(tips.some((t) => t.includes('不加 --tunnel'))).toBe(true);
+
+    const enTips = formatTunnelFailureAdvice({
+      requested: 'auto',
+      attempts: [
+        {
+          provider: 'pinggy',
+          reason: 'pinggy exited (code=255): kex_exchange_identification: Connection closed',
+        },
+      ],
+      hasCloudflared: false,
+      platform: 'win32',
+      locale: 'en',
+    });
+    expect(enTips.some((t) => t.includes('port 443'))).toBe(true);
+    expect(enTips.some((t) => t.includes('winget install Cloudflare.cloudflared'))).toBe(true);
+    expect(enTips.some((t) => t.includes('without --tunnel'))).toBe(true);
   });
 
   it('suggests checking network or pinggy fallback when cloudflare fails', () => {
@@ -111,6 +128,7 @@ describe('tunnel auto order and failure advice', () => {
       attempts: [{ provider: 'cloudflare', reason: 'cloudflare 隧道域名不可达' }],
       hasCloudflared: true,
       platform: 'darwin',
+      locale: 'zh',
     });
     expect(tips.some((t) => t.includes('Cloudflare 隧道暂不可达'))).toBe(true);
     expect(tips.some((t) => t.includes('brew install cloudflared'))).toBe(false);

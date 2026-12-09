@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveCliBinary, spawnResolvedCli, type ResolvedCli } from './utils/cliSpawn.js';
+import { getBridgeLocale, tr, type BridgeLocale } from './i18n.js';
 
 export type TunnelProvider = 'auto' | 'named' | 'cloudflare' | 'pinggy' | 'ngrok';
 export type ResolvedTunnelProvider = 'named' | 'cloudflare' | 'pinggy' | 'ngrok';
@@ -240,8 +241,10 @@ export function formatTunnelFailureAdvice(options: {
   attempts: TunnelAttemptFailure[];
   hasCloudflared: boolean;
   platform?: NodeJS.Platform;
+  locale?: BridgeLocale;
 }): string[] {
   const platform = options.platform ?? process.platform;
+  const locale = options.locale ?? getBridgeLocale();
   const suggestions: string[] = [];
   const pinggyFailure = options.attempts.find((a) => a.provider === 'pinggy');
   const cloudflareFailure = options.attempts.find(
@@ -250,33 +253,67 @@ export function formatTunnelFailureAdvice(options: {
 
   const cloudflaredInstallHint =
     platform === 'win32'
-      ? 'winget install Cloudflare.cloudflared（安装后重开终端，再运行 deskpilot --tunnel）'
+      ? tr(
+          'winget install Cloudflare.cloudflared (reopen terminal, then run `deskpilot --tunnel`)',
+          'winget install Cloudflare.cloudflared（安装后重开终端，再运行 deskpilot --tunnel）',
+          locale,
+        )
       : platform === 'darwin'
-        ? 'brew install cloudflared（安装后再运行 deskpilot --tunnel）'
-        : '参考 https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/ 安装 cloudflared';
+        ? tr(
+            'brew install cloudflared (then run `deskpilot --tunnel`)',
+            'brew install cloudflared（安装后再运行 deskpilot --tunnel）',
+            locale,
+          )
+        : tr(
+            'Install cloudflared from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/',
+            '参考 https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/ 安装 cloudflared',
+            locale,
+          );
 
   if (pinggyFailure) {
     if (/kex_exchange_identification|connection closed|timed out|refused/i.test(pinggyFailure.reason)) {
       suggestions.push(
-        'Pinggy 走 443 端口 SSH，容易被公司防火墙拦截或受同出口 IP 免费并发限流影响。',
+        tr(
+          'Pinggy uses SSH over port 443, which corporate firewalls often block or rate-limit on shared IPs.',
+          'Pinggy 走 443 端口 SSH，容易被公司防火墙拦截或受同出口 IP 免费并发限流影响。',
+          locale,
+        ),
       );
     }
   }
 
   if (!options.hasCloudflared) {
     suggestions.push(
-      `推荐安装 Cloudflare Tunnel（走 HTTPS/HTTP2、无 60 分钟限时、办公网更稳定）：${cloudflaredInstallHint}`,
+      tr(
+        `Recommended: install Cloudflare Tunnel (HTTPS/HTTP2, no 60-min limit, more reliable behind firewalls): ${cloudflaredInstallHint}`,
+        `推荐安装 Cloudflare Tunnel（走 HTTPS/HTTP2、无 60 分钟限时、办公网更稳定）：${cloudflaredInstallHint}`,
+        locale,
+      ),
     );
   } else if (cloudflareFailure) {
     suggestions.push(
-      'Cloudflare 隧道暂不可达：请检查当前网络/代理是否可访问 Cloudflare，或运行 deskpilot --tunnel pinggy / 配置固定域名（deskpilot setup-tunnel）。',
+      tr(
+        'Cloudflare tunnel is unreachable: check your network/proxy access to Cloudflare, or try `deskpilot --tunnel pinggy` or a permanent domain (`deskpilot setup-tunnel`).',
+        'Cloudflare 隧道暂不可达：请检查当前网络/代理是否可访问 Cloudflare，或运行 deskpilot --tunnel pinggy / 配置固定域名（deskpilot setup-tunnel）。',
+        locale,
+      ),
     );
   } else if (options.requested === 'pinggy') {
-    suggestions.push('本机已安装 cloudflared，建议改用更稳定的 Cloudflare 隧道：deskpilot --tunnel cloudflare');
+    suggestions.push(
+      tr(
+        'cloudflared is already installed — switch to the more reliable Cloudflare tunnel: `deskpilot --tunnel cloudflare`',
+        '本机已安装 cloudflared，建议改用更稳定的 Cloudflare 隧道：deskpilot --tunnel cloudflare',
+        locale,
+      ),
+    );
   }
 
   suggestions.push(
-    '如果手机与电脑在同一 Wi-Fi / 局域网，可直接运行 deskpilot（不加 --tunnel）免公网隧道直连；或使用 deskpilot --tailscale。',
+    tr(
+      'If your phone and computer share the same Wi-Fi/LAN, run `deskpilot` (without --tunnel) for direct local access, or use `deskpilot --tailscale`.',
+      '如果手机与电脑在同一 Wi-Fi / 局域网，可直接运行 deskpilot（不加 --tunnel）免公网隧道直连；或使用 deskpilot --tailscale。',
+      locale,
+    ),
   );
 
   return suggestions;

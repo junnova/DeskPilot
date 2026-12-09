@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getConfigDir, loadOrCreateConfig } from './config.js';
+import { getBridgeLocale, tr } from './i18n.js';
 import { loadNamedTunnelConfig } from './tunnel.js';
 
 export type DaemonAction =
@@ -424,23 +425,48 @@ async function startBackgroundDaemon(passedArgs: string[]): Promise<void> {
   }
 
   if (lastInfo.ok) {
-    console.log(`✅ DeskPilot 已在后台就绪 (PID=${child.pid})`);
-    console.log(`  网络模式: ${lastInfo.networkMode || 'LAN'}`);
+    console.log(
+      tr(
+        `✅ DeskPilot is running in the background (PID=${child.pid})`,
+        `✅ DeskPilot 已在后台就绪 (PID=${child.pid})`,
+      ),
+    );
+    console.log(`  ${tr('Network ', '网络模式')}: ${lastInfo.networkMode || 'LAN'}`);
     if (lastInfo.pairUrl) {
-      console.log(`  访问地址: ${lastInfo.pairUrl}`);
+      console.log(`  ${tr('Pair URL', '访问地址')}: ${lastInfo.pairUrl}`);
     }
-    console.log(`  日志文件: ${logFile}`);
-    console.log('  常用命令: deskpilot daemon status | logs | stop');
+    console.log(`  ${tr('Log file', '日志文件')}: ${logFile}`);
+    console.log(
+      tr(
+        '  Commands: deskpilot daemon status | logs | stop',
+        '  常用命令: deskpilot daemon status | logs | stop',
+      ),
+    );
   } else {
-    console.log(`🟡 后台进程已启动 (PID=${child.pid})，隧道或适配器仍在初始化中。`);
-    console.log(`  可稍后运行 deskpilot daemon status 或 deskpilot daemon logs 查看状态。`);
+    console.log(
+      tr(
+        `🟡 Background process started (PID=${child.pid}); tunnel or adapters are still initializing.`,
+        `🟡 后台进程已启动 (PID=${child.pid})，隧道或适配器仍在初始化中。`,
+      ),
+    );
+    console.log(
+      tr(
+        '  Run `deskpilot daemon status` or `deskpilot daemon logs` shortly to check.',
+        '  可稍后运行 deskpilot daemon status 或 deskpilot daemon logs 查看状态。',
+      ),
+    );
   }
 }
 
 async function stopBackgroundDaemon(): Promise<boolean> {
   const existing = readPidInfo();
   if (!existing) {
-    console.log('DeskPilot 后台服务当前未运行（未找到 PID 文件）。');
+    console.log(
+      tr(
+        'DeskPilot background service is not running (no PID file found).',
+        'DeskPilot 后台服务当前未运行（未找到 PID 文件）。',
+      ),
+    );
     return false;
   }
 
@@ -450,7 +476,12 @@ async function stopBackgroundDaemon(): Promise<boolean> {
     } catch {
       // ignore
     }
-    console.log(`检测到残留 PID=${existing.pid}（进程已不存在），已清理状态文件。`);
+    console.log(
+      tr(
+        `Removed stale PID=${existing.pid} (process no longer exists).`,
+        `检测到残留 PID=${existing.pid}（进程已不存在），已清理状态文件。`,
+      ),
+    );
     return false;
   }
 
@@ -471,7 +502,10 @@ async function stopBackgroundDaemon(): Promise<boolean> {
       }
     }
   } catch (err) {
-    console.warn('停止后台进程时出现提示：', err instanceof Error ? err.message : String(err));
+    console.warn(
+      tr('Warning while stopping background process:', '停止后台进程时出现提示：'),
+      err instanceof Error ? err.message : String(err),
+    );
   }
 
   try {
@@ -479,7 +513,12 @@ async function stopBackgroundDaemon(): Promise<boolean> {
   } catch {
     // ignore
   }
-  console.log(`✅ 已停止 DeskPilot 后台服务 (PID=${existing.pid})`);
+  console.log(
+    tr(
+      `✅ Stopped DeskPilot background service (PID=${existing.pid})`,
+      `✅ 已停止 DeskPilot 后台服务 (PID=${existing.pid})`,
+    ),
+  );
   return true;
 }
 
@@ -655,25 +694,41 @@ async function showDaemonStatus(): Promise<void> {
   const liveInfo = await queryBridgeInfo(port, cfg.token);
   const autostart = isAutostartInstalled();
 
-  console.log('DeskPilot 后台守护状态:');
-  console.log(`  运行状态  : ${liveInfo.ok ? '✅ 运行中' : pidAlive ? '🟡 启动中' : '⚪ 未运行'}`);
+  console.log(tr('DeskPilot Daemon Status:', 'DeskPilot 后台守护状态:'));
+  console.log(
+    `  ${tr('Status   ', '运行状态 ')} : ${
+      liveInfo.ok
+        ? tr('✅ Running', '✅ 运行中')
+        : pidAlive
+          ? tr('🟡 Starting', '🟡 启动中')
+          : tr('⚪ Stopped', '⚪ 未运行')
+    }`,
+  );
   if (pidInfo && pidAlive) {
-    console.log(`  进程 PID  : ${pidInfo.pid}`);
-    if (pidInfo.startedAt) console.log(`  启动时间  : ${pidInfo.startedAt}`);
+    console.log(`  ${tr('PID      ', '进程 PID ')} : ${pidInfo.pid}`);
+    if (pidInfo.startedAt) {
+      console.log(`  ${tr('Started  ', '启动时间 ')} : ${pidInfo.startedAt}`);
+    }
   }
-  console.log(`  开机自启  : ${autostart ? '已安装' : '未安装'}`);
-  console.log(`  配置参数  : ${saved?.args?.length ? saved.args.join(' ') : '(默认)'}`);
+  console.log(
+    `  ${tr('Autostart', '开机自启 ')} : ${autostart ? tr('Installed', '已安装') : tr('Not installed', '未安装')}`,
+  );
+  console.log(
+    `  ${tr('Arguments', '配置参数 ')} : ${saved?.args?.length ? saved.args.join(' ') : tr('(default)', '(默认)')}`,
+  );
   if (liveInfo.ok) {
-    console.log(`  网络模式  : ${liveInfo.networkMode || 'LAN'}`);
-    if (liveInfo.pairUrl) console.log(`  访问地址  : ${liveInfo.pairUrl}`);
+    console.log(`  ${tr('Network  ', '网络模式 ')} : ${liveInfo.networkMode || 'LAN'}`);
+    if (liveInfo.pairUrl) {
+      console.log(`  ${tr('Pair URL ', '访问地址 ')} : ${liveInfo.pairUrl}`);
+    }
   }
-  console.log(`  日志文件  : ${getDaemonLogPath()}`);
+  console.log(`  ${tr('Log file ', '日志文件 ')} : ${getDaemonLogPath()}`);
 }
 
 function showDaemonLogs(lines: number): void {
   const logFile = getDaemonLogPath();
   if (!fs.existsSync(logFile)) {
-    console.log(`日志文件不存在：${logFile}`);
+    console.log(tr(`Log file not found: ${logFile}`, `日志文件不存在：${logFile}`));
     return;
   }
   const content = fs.readFileSync(logFile, 'utf8');
@@ -683,7 +738,8 @@ function showDaemonLogs(lines: number): void {
 }
 
 function printDaemonHelp(): void {
-  console.log(`
+  if (getBridgeLocale() === 'zh') {
+    console.log(`
 DeskPilot 后台守护与开机自启管理
 
 用法:
@@ -696,6 +752,25 @@ DeskPilot 后台守护与开机自启管理
   deskpilot daemon uninstall                  # 取消开机自启并停止后台服务
 
 示例:
+  deskpilot daemon install --tunnel
+  deskpilot daemon start --tunnel --ssh-hosts dev-server
+`);
+    return;
+  }
+
+  console.log(`
+DeskPilot Background Daemon & Autostart Manager
+
+Usage:
+  deskpilot daemon start [bridge options...]    # Start silently in the background (e.g. --tunnel)
+  deskpilot daemon stop                         # Stop background service
+  deskpilot daemon restart [bridge options...]  # Restart background service
+  deskpilot daemon status                       # Show status and current access URL
+  deskpilot daemon logs [--lines 80]            # View recent background logs
+  deskpilot daemon install [bridge options...]  # Register login autostart & start now (Win/macOS/Linux)
+  deskpilot daemon uninstall                    # Remove autostart & stop background service
+
+Examples:
   deskpilot daemon install --tunnel
   deskpilot daemon start --tunnel --ssh-hosts dev-server
 `);

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { GitChangeFile, GitDiffResult, GitStatusResult } from '@deskpilot/protocol';
 import { fetchGitFileDiff, fetchGitStatus } from '../lib/git';
+import { useI18n } from '../lib/i18n';
 import { DiffView } from './DiffView';
 
 interface GitChangesDrawerProps {
@@ -44,6 +45,7 @@ export const GitChangesDrawer: React.FC<GitChangesDrawerProps> = ({
   remoteHost,
   onClose,
 }) => {
+  const { t, lang } = useI18n();
   const [status, setStatus] = useState<GitStatusResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -61,11 +63,11 @@ export const GitChangesDrawer: React.FC<GitChangesDrawerProps> = ({
       setDiffsByPath({});
       setExpandedPaths({});
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载 Git 状态失败');
+      setError(err instanceof Error ? err.message : t('Failed to load Git status', '加载 Git 状态失败'));
     } finally {
       setLoading(false);
     }
-  }, [baseUrl, token, cwd, remoteHost]);
+  }, [baseUrl, token, cwd, remoteHost, t]);
 
   useEffect(() => {
     void loadStatus();
@@ -104,7 +106,7 @@ export const GitChangesDrawer: React.FC<GitChangesDrawerProps> = ({
         ...prev,
         [key]: {
           loading: false,
-          error: err instanceof Error ? err.message : '加载差异失败',
+          error: err instanceof Error ? err.message : t('Failed to load diff', '加载差异失败'),
         },
       }));
     }
@@ -115,7 +117,7 @@ export const GitChangesDrawer: React.FC<GitChangesDrawerProps> = ({
       className="git-drawer-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="项目 Git 改动"
+      aria-label={t('Project Git Changes', '项目 Git 改动')}
       onClick={onClose}
     >
       <div className="git-drawer-panel" onClick={(e) => e.stopPropagation()}>
@@ -123,7 +125,7 @@ export const GitChangesDrawer: React.FC<GitChangesDrawerProps> = ({
           <div className="git-drawer-title-group">
             <FolderGit2 size={17} />
             <div>
-              <h3>Git 改动（只读）</h3>
+              <h3>{t('Git Changes (Read-only)', 'Git 改动（只读）')}</h3>
               <span className="git-drawer-cwd" title={cwd}>
                 {remoteHost ? `SSH · ${remoteHost} · ${cwd}` : cwd}
               </span>
@@ -135,8 +137,8 @@ export const GitChangesDrawer: React.FC<GitChangesDrawerProps> = ({
               className="icon-btn"
               onClick={() => void loadStatus()}
               disabled={loading}
-              title="刷新改动"
-              aria-label="刷新改动"
+              title={t('Refresh changes', '刷新改动')}
+              aria-label={t('Refresh changes', '刷新改动')}
             >
               <RefreshCw size={15} className={loading ? 'ptr-icon spinning' : undefined} />
             </button>
@@ -144,7 +146,7 @@ export const GitChangesDrawer: React.FC<GitChangesDrawerProps> = ({
               type="button"
               className="icon-btn"
               onClick={onClose}
-              aria-label="关闭"
+              aria-label={t('Close', '关闭')}
             >
               <X size={16} />
             </button>
@@ -160,7 +162,11 @@ export const GitChangesDrawer: React.FC<GitChangesDrawerProps> = ({
               {status.behind ? <span className="git-sync-tag">↓{status.behind}</span> : null}
             </span>
             <div className="git-summary-stats">
-              <span className="git-file-count">{status.files.length} 个文件</span>
+              <span className="git-file-count">
+                {lang === 'zh'
+                  ? `${status.files.length} 个文件`
+                  : `${status.files.length} ${status.files.length === 1 ? 'file' : 'files'}`}
+              </span>
               {(status.totalAdditions > 0 || status.totalDeletions > 0) && (
                 <span className="diff-stat-pair">
                   {status.totalAdditions > 0 && (
@@ -179,28 +185,31 @@ export const GitChangesDrawer: React.FC<GitChangesDrawerProps> = ({
           {loading && !status ? (
             <div className="git-drawer-state">
               <Loader2 size={18} className="spin" />
-              <span>正在检查工作区改动...</span>
+              <span>{t('Checking working tree...', '正在检查工作区改动...')}</span>
             </div>
           ) : error ? (
             <div className="git-drawer-state error">
               <p>{error}</p>
               <button type="button" className="btn-secondary" onClick={() => void loadStatus()}>
-                重试
+                {t('Retry', '重试')}
               </button>
             </div>
           ) : !status?.isGitRepo ? (
             <div className="git-drawer-state">
-              <span>当前工作目录不是 Git 仓库</span>
+              <span>{t('Current directory is not a Git repository', '当前工作目录不是 Git 仓库')}</span>
             </div>
           ) : status.files.length === 0 ? (
             <div className="git-drawer-state">
-              <span>工作区干净，暂无未提交改动</span>
+              <span>{t('Working tree clean — no uncommitted changes', '工作区干净，暂无未提交改动')}</span>
             </div>
           ) : (
             <div className="git-file-list">
               {status.truncated && (
                 <div className="git-truncated-banner">
-                  改动文件数量较多，仅展示前 {status.files.length} 个文件
+                  {t(
+                    `Showing the first ${status.files.length} changed files`,
+                    `改动文件数量较多，仅展示前 ${status.files.length} 个文件`,
+                  )}
                 </div>
               )}
               {status.files.map((file) => {
@@ -223,7 +232,9 @@ export const GitChangesDrawer: React.FC<GitChangesDrawerProps> = ({
                         {file.origPath ? `${file.origPath} → ${file.path}` : file.path}
                       </span>
                       <span className="git-file-meta">
-                        {file.staged && <span className="git-staged-tag">已暂存</span>}
+                        {file.staged && (
+                          <span className="git-staged-tag">{t('Staged', '已暂存')}</span>
+                        )}
                         {(file.additions || file.deletions) ? (
                           <span className="diff-stat-pair">
                             {file.additions ? (
@@ -242,12 +253,14 @@ export const GitChangesDrawer: React.FC<GitChangesDrawerProps> = ({
                         {diffState?.loading ? (
                           <div className="git-diff-loading">
                             <Loader2 size={14} className="spin" />
-                            <span>正在加载差异...</span>
+                            <span>{t('Loading diff...', '正在加载差异...')}</span>
                           </div>
                         ) : diffState?.error ? (
                           <div className="git-diff-error">{diffState.error}</div>
                         ) : diffState?.data?.binary ? (
-                          <div className="diff-empty">二进制文件，不支持文本 Diff 预览</div>
+                          <div className="diff-empty">
+                            {t('Binary file — text diff preview unavailable', '二进制文件，不支持文本 Diff 预览')}
+                          </div>
                         ) : diffState?.data ? (
                           <DiffView
                             diff={diffState.data.diff}

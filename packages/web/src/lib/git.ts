@@ -1,4 +1,5 @@
 import type { GitDiffResult, GitStatusResult } from '@deskpilot/protocol';
+import { tr } from './i18n';
 import { normalizeBaseUrl } from './wsClient';
 
 export async function fetchGitStatus(options: {
@@ -20,7 +21,9 @@ export async function fetchGitStatus(options: {
   });
   const json = (await res.json()) as GitStatusResult & { error?: string };
   if (!res.ok) {
-    throw new Error(json.error || `获取 Git 状态失败 (${res.status})`);
+    throw new Error(
+      json.error || tr(`Failed to fetch Git status (${res.status})`, `获取 Git 状态失败 (${res.status})`),
+    );
   }
   return json;
 }
@@ -50,7 +53,9 @@ export async function fetchGitFileDiff(options: {
   });
   const json = (await res.json()) as GitDiffResult & { error?: string };
   if (!res.ok) {
-    throw new Error(json.error || `获取文件 Diff 失败 (${res.status})`);
+    throw new Error(
+      json.error || tr(`Failed to fetch file diff (${res.status})`, `获取文件 Diff 失败 (${res.status})`),
+    );
   }
   return json;
 }

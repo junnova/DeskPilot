@@ -1,4 +1,5 @@
 import type { VoiceRouteAction, VoiceRouteRequest } from '@deskpilot/protocol';
+import { tr } from './i18n';
 import { normalizeBaseUrl } from './wsClient';
 
 interface SpeechRecognitionAlternativeLike {
@@ -88,13 +89,23 @@ export function startWebSpeechRecognition(options: {
   rec.onerror = (ev) => {
     if (cancelled) return;
     if (ev.error === 'no-speech') {
-      options.onError('未检测到语音，请靠近麦克风重试');
+      options.onError(tr('No speech detected. Please speak closer to the mic.', '未检测到语音，请靠近麦克风重试'));
     } else if (ev.error === 'not-allowed') {
-      options.onError('浏览器麦克风权限未开启，请在系统与站点权限中允许麦克风');
+      options.onError(
+        tr(
+          'Microphone permission denied. Please allow mic access in browser/OS settings.',
+          '浏览器麦克风权限未开启，请在系统与站点权限中允许麦克风',
+        ),
+      );
     } else if (ev.error === 'service-not-allowed' || ev.error === 'network') {
-      options.onError('当前手机未启用系统语音识别服务，请直接使用手机键盘语音输入');
+      options.onError(
+        tr(
+          'Speech recognition service unavailable. Use your phone keyboard dictation instead.',
+          '当前手机未启用系统语音识别服务，请直接使用手机键盘语音输入',
+        ),
+      );
     } else {
-      options.onError(`语音识别出错：${ev.error}`);
+      options.onError(tr(`Speech recognition error: ${ev.error}`, `语音识别出错：${ev.error}`));
     }
   };
 
@@ -143,7 +154,12 @@ export async function startCloudAudioCapture(options: {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch {
-    options.onError('无法访问麦克风，请检查浏览器权限或直接使用手机输入法语音键');
+    options.onError(
+      tr(
+        'Unable to access microphone. Check browser permissions or use keyboard dictation.',
+        '无法访问麦克风，请检查浏览器权限或直接使用手机输入法语音键',
+      ),
+    );
     options.onEnd();
     return null;
   }
@@ -182,15 +198,17 @@ export async function startCloudAudioCapture(options: {
       });
       const json = (await res.json()) as { text?: string; error?: string };
       if (!res.ok) {
-        throw new Error(json.error || '云端语音转写失败');
+        throw new Error(json.error || tr('Cloud voice transcription failed', '云端语音转写失败'));
       }
       if (json.text?.trim()) {
         options.onFinal(json.text.trim());
       } else {
-        options.onError('未识别到有效语音内容');
+        options.onError(tr('No speech recognized', '未识别到有效语音内容'));
       }
     } catch (err) {
-      options.onError(err instanceof Error ? err.message : '语音转写失败');
+      options.onError(
+        err instanceof Error ? err.message : tr('Voice transcription failed', '语音转写失败'),
+      );
     } finally {
       options.onEnd();
     }
