@@ -1115,7 +1115,7 @@ export class AntigravityAdapter implements AgentAdapter {
             createdAt: Date.now(),
             streaming: !isTerminalState,
             tool: {
-              name: filePath ? `${su.tool_name} · ${path.basename(filePath)}` : su.tool_name,
+              name: filePath ? `${su.tool_name} · ${path.basename(filePath.replace(/\\/g, '/'))}` : su.tool_name,
               status: toolStatus,
               command: cmd,
               input: params ? JSON.stringify(params, null, 2) : undefined,
@@ -2579,7 +2579,7 @@ export function parseAntigravityTranscriptContent(
             content: '',
             createdAt: ts,
             tool: {
-              name: filePath ? `${toolName} · ${path.basename(filePath)}` : toolName,
+              name: filePath ? `${toolName} · ${path.basename(filePath.replace(/\\/g, '/'))}` : toolName,
               status: 'completed',
               command: cmd,
               input: cleanedArgs ? JSON.stringify(cleanedArgs, null, 2) : undefined,
