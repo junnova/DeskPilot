@@ -1,7 +1,7 @@
 {
   "name": "deskpilot-workspace",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "DeskPilot — Lightweight local bridge & mobile PWA to remotely monitor and control Antigravity, Codex, and Claude Code",
   "license": "MIT",
   "type": "module",
