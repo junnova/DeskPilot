@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { MessageAttachment } from '@deskpilot/protocol';
 import { discoverCodexSshHosts, type CodexSshHostSpec } from './adapters/codex.js';
+import { tr } from './i18n.js';
 import { resolveCliBinary, spawnResolvedCli } from './utils/cliSpawn.js';
 
 /**
@@ -271,7 +272,7 @@ export interface SaveUploadOptions {
 export async function saveUploadedAttachment(options: SaveUploadOptions): Promise<MessageAttachment> {
   const { buffer } = options;
   if (!buffer || buffer.length === 0) {
-    throw new MediaError(400, '上传的文件为空');
+    throw new MediaError(400, tr('Uploaded file is empty', '上传的文件为空'));
   }
 
   const safeName = sanitizeUploadFileName(options.fileName);
@@ -283,7 +284,10 @@ export async function saveUploadedAttachment(options: SaveUploadOptions): Promis
     const limitMb = Math.round(maxBytes / (1024 * 1024));
     throw new MediaError(
       413,
-      `${isImage ? '图片' : '文件'}超过上限（最大 ${limitMb} MB）`,
+      tr(
+        `${isImage ? 'Image' : 'File'} exceeds limit (max ${limitMb} MB)`,
+        `${isImage ? '图片' : '文件'}超过上限（最大 ${limitMb} MB）`,
+      ),
     );
   }
 
@@ -295,11 +299,14 @@ export async function saveUploadedAttachment(options: SaveUploadOptions): Promis
   if (remoteHost) {
     const spec = resolveAllowedSshHost(remoteHost, options.extraSshHosts);
     if (!spec) {
-      throw new MediaError(403, `未识别的 SSH 远端主机: ${remoteHost}`);
+      throw new MediaError(403, tr(`Unrecognized SSH remote host: ${remoteHost}`, `未识别的 SSH 远端主机: ${remoteHost}`));
     }
     const sshBin = resolveCliBinary('ssh');
     if (!sshBin) {
-      throw new MediaError(500, '本机未找到 ssh 命令，无法上传附件到远端主机');
+      throw new MediaError(
+        500,
+        tr('ssh command not found; cannot upload attachments to remote host', '本机未找到 ssh 命令，无法上传附件到远端主机'),
+      );
     }
 
     const remoteCmd = `dir="$HOME/.deskpilot/uploads/"${shellQuotePosix(folder)} && mkdir -p "$dir" && dest="$dir/"${shellQuotePosix(uniqueName)} && cat > "$dest" && printf '%s' "$dest"`;
@@ -319,7 +326,7 @@ export async function saveUploadedAttachment(options: SaveUploadOptions): Promis
           } catch {
             // ignore
           }
-          reject(new MediaError(504, `上传附件到 ${remoteHost} 超时`));
+          reject(new MediaError(504, tr(`Timed out uploading attachment to ${remoteHost}`, `上传附件到 ${remoteHost} 超时`)));
         }
       }, 60_000);
 
@@ -329,7 +336,7 @@ export async function saveUploadedAttachment(options: SaveUploadOptions): Promis
         if (!settled) {
           settled = true;
           clearTimeout(timer);
-          reject(new MediaError(502, `SSH 上传失败: ${err.message}`));
+          reject(new MediaError(502, tr(`SSH upload failed: ${err.message}`, `SSH 上传失败: ${err.message}`)));
         }
       });
       child.on('close', (code) => {
@@ -338,12 +345,20 @@ export async function saveUploadedAttachment(options: SaveUploadOptions): Promis
         clearTimeout(timer);
         if (code !== 0) {
           const errText = Buffer.concat(errChunks).toString('utf8').trim();
-          reject(new MediaError(502, `SSH 上传到 ${remoteHost} 失败: ${errText || `exit ${code}`}`));
+          reject(
+            new MediaError(
+              502,
+              tr(
+                `SSH upload to ${remoteHost} failed: ${errText || `exit ${code}`}`,
+                `SSH 上传到 ${remoteHost} 失败: ${errText || `exit ${code}`}`,
+              ),
+            ),
+          );
           return;
         }
         const savedPath = Buffer.concat(outChunks).toString('utf8').trim();
         if (!savedPath) {
-          reject(new MediaError(502, `SSH 上传未返回远端文件路径`));
+          reject(new MediaError(502, tr('SSH upload did not return a remote file path', 'SSH 上传未返回远端文件路径')));
           return;
         }
         resolve(savedPath);
@@ -392,24 +407,24 @@ export async function readPreviewMedia(
 ): Promise<{ buffer: Buffer; mimeType: string }> {
   const normalized = normalizeMediaPath(options.rawPath);
   if (!normalized) {
-    throw new MediaError(400, '无效的图片路径');
+    throw new MediaError(400, tr('Invalid image path', '无效的图片路径'));
   }
 
   const ext = path.extname(normalized).toLowerCase();
   const mimeType = PREVIEW_IMAGE_EXT_TO_MIME[ext];
   if (!mimeType) {
-    throw new MediaError(403, '仅允许预览图片文件');
+    throw new MediaError(403, tr('Only image files can be previewed', '仅允许预览图片文件'));
   }
 
   const remoteHost = options.remoteHost?.trim() || undefined;
   if (remoteHost) {
     const spec = resolveAllowedSshHost(remoteHost, options.extraSshHosts);
     if (!spec) {
-      throw new MediaError(403, `未识别的 SSH 远端主机: ${remoteHost}`);
+      throw new MediaError(403, tr(`Unrecognized SSH remote host: ${remoteHost}`, `未识别的 SSH 远端主机: ${remoteHost}`));
     }
     const sshBin = resolveCliBinary('ssh');
     if (!sshBin) {
-      throw new MediaError(500, '本机未找到 ssh 命令');
+      throw new MediaError(500, tr('ssh command not found on this machine', '本机未找到 ssh 命令'));
     }
 
     const limitPlusOne = MAX_MEDIA_PREVIEW_BYTES + 1;
@@ -430,7 +445,7 @@ export async function readPreviewMedia(
           } catch {
             // ignore
           }
-          reject(new MediaError(504, '读取远端图片超时'));
+          reject(new MediaError(504, tr('Timed out reading remote image', '读取远端图片超时')));
         }
       }, 20_000);
 
@@ -444,7 +459,7 @@ export async function readPreviewMedia(
         if (!settled) {
           settled = true;
           clearTimeout(timer);
-          reject(new MediaError(502, `读取远端图片失败: ${err.message}`));
+          reject(new MediaError(502, tr(`Failed to read remote image: ${err.message}`, `读取远端图片失败: ${err.message}`)));
         }
       });
       child.on('close', (code) => {
@@ -452,16 +467,16 @@ export async function readPreviewMedia(
         settled = true;
         clearTimeout(timer);
         if (code === 44) {
-          reject(new MediaError(404, '远端图片不存在'));
+          reject(new MediaError(404, tr('Remote image not found', '远端图片不存在')));
           return;
         }
         if (code !== 0) {
-          reject(new MediaError(502, `读取远端图片失败 (exit ${code})`));
+          reject(new MediaError(502, tr(`Failed to read remote image (exit ${code})`, `读取远端图片失败 (exit ${code})`)));
           return;
         }
         const buf = Buffer.concat(chunks);
         if (buf.length > MAX_MEDIA_PREVIEW_BYTES) {
-          reject(new MediaError(413, '图片过大，超出预览上限'));
+          reject(new MediaError(413, tr('Image exceeds preview size limit', '图片过大，超出预览上限')));
           return;
         }
         resolve(buf);
@@ -475,13 +490,13 @@ export async function readPreviewMedia(
   try {
     stat = await fs.promises.stat(normalized);
   } catch {
-    throw new MediaError(404, '图片文件不存在');
+    throw new MediaError(404, tr('Image file not found', '图片文件不存在'));
   }
   if (!stat.isFile()) {
-    throw new MediaError(404, '目标不是文件');
+    throw new MediaError(404, tr('Target is not a file', '目标不是文件'));
   }
   if (stat.size > MAX_MEDIA_PREVIEW_BYTES) {
-    throw new MediaError(413, '图片过大，超出预览上限');
+    throw new MediaError(413, tr('Image exceeds preview size limit', '图片过大，超出预览上限'));
   }
 
   const buffer = await fs.promises.readFile(normalized);
@@ -599,10 +614,10 @@ export async function readTextFilePreview(
 ): Promise<TextFilePreviewResult> {
   const normalized = normalizeMediaPath(options.rawPath);
   if (!normalized) {
-    throw new MediaError(400, '无效的文件路径');
+    throw new MediaError(400, tr('Invalid file path', '无效的文件路径'));
   }
   if (!isPreviewableTextPath(normalized)) {
-    throw new MediaError(403, '该文件类型不支持文本只读预览');
+    throw new MediaError(403, tr('This file type does not support text preview', '该文件类型不支持文本只读预览'));
   }
 
   const fileName = path.basename(normalized);
@@ -611,11 +626,11 @@ export async function readTextFilePreview(
   if (remoteHost) {
     const spec = resolveAllowedSshHost(remoteHost, options.extraSshHosts);
     if (!spec) {
-      throw new MediaError(403, `未识别的 SSH 远端主机: ${remoteHost}`);
+      throw new MediaError(403, tr(`Unrecognized SSH remote host: ${remoteHost}`, `未识别的 SSH 远端主机: ${remoteHost}`));
     }
     const sshBin = resolveCliBinary('ssh');
     if (!sshBin) {
-      throw new MediaError(500, '本机未找到 ssh 命令');
+      throw new MediaError(500, tr('ssh command not found on this machine', '本机未找到 ssh 命令'));
     }
     const limitPlusOne = MAX_TEXT_PREVIEW_BYTES + 1;
     const remoteCmd = `p=${shellQuotePosix(normalized)}; if [ ! -f "$p" ]; then exit 44; fi; head -c ${limitPlusOne} -- "$p"`;
@@ -634,7 +649,7 @@ export async function readTextFilePreview(
         } catch {
           // ignore
         }
-        reject(new MediaError(504, '读取远端文本文件超时'));
+        reject(new MediaError(504, tr('Timed out reading remote text file', '读取远端文本文件超时')));
       }, 15_000);
 
       child.stdout?.on('data', (chunk: Buffer) => {
@@ -647,18 +662,18 @@ export async function readTextFilePreview(
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        reject(new MediaError(502, `读取远端文件失败: ${err.message}`));
+        reject(new MediaError(502, tr(`Failed to read remote file: ${err.message}`, `读取远端文件失败: ${err.message}`)));
       });
       child.on('close', (code) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         if (code === 44) {
-          reject(new MediaError(404, '远端文件不存在'));
+          reject(new MediaError(404, tr('Remote file not found', '远端文件不存在')));
           return;
         }
         if (code !== 0) {
-          reject(new MediaError(502, `读取远端文件失败 (exit ${code})`));
+          reject(new MediaError(502, tr(`Failed to read remote file (exit ${code})`, `读取远端文件失败 (exit ${code})`)));
           return;
         }
         resolve(Buffer.concat(chunks));
@@ -668,7 +683,7 @@ export async function readTextFilePreview(
     const truncated = buffer.length > MAX_TEXT_PREVIEW_BYTES;
     const slice = truncated ? buffer.subarray(0, MAX_TEXT_PREVIEW_BYTES) : buffer;
     if (slice.includes(0)) {
-      throw new MediaError(415, '检测到二进制内容，不支持文本预览');
+      throw new MediaError(415, tr('Binary file detected; text preview is not supported', '检测到二进制内容，不支持文本预览'));
     }
     return {
       path: normalized,
@@ -683,10 +698,10 @@ export async function readTextFilePreview(
   try {
     stat = await fs.promises.stat(normalized);
   } catch {
-    throw new MediaError(404, '文件不存在');
+    throw new MediaError(404, tr('File not found', '文件不存在'));
   }
   if (!stat.isFile()) {
-    throw new MediaError(404, '目标不是文件');
+    throw new MediaError(404, tr('Target is not a file', '目标不是文件'));
   }
 
   const readLen = Math.min(stat.size, MAX_TEXT_PREVIEW_BYTES);
@@ -696,7 +711,7 @@ export async function readTextFilePreview(
     const { bytesRead } = await handle.read(buf, 0, readLen, 0);
     const slice = buf.subarray(0, bytesRead);
     if (slice.includes(0)) {
-      throw new MediaError(415, '检测到二进制内容，不支持文本预览');
+      throw new MediaError(415, tr('Binary file detected; text preview is not supported', '检测到二进制内容，不支持文本预览'));
     }
     return {
       path: normalized,

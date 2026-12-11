@@ -23,6 +23,7 @@ import {
 import type {
   ExternalPushChannel,
   NotificationPushConfig,
+  ProviderId,
   ProviderStatus,
 } from '@deskpilot/protocol';
 import { tr, useI18n, type LocaleSetting, type UiLocale } from '../lib/i18n';
@@ -71,6 +72,7 @@ interface SettingsModalProps {
   prefs: UserPreferences;
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
   onReconnect: () => void;
+  onReconnectProvider?: (provider: ProviderId, remoteHost?: string) => void;
   onSwitchHost: (host: SavedHost) => void;
   onAddNewHost: () => void;
   onClose: () => void;
@@ -207,6 +209,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   prefs,
   onUpdatePrefs,
   onReconnect,
+  onReconnectProvider,
   onSwitchHost,
   onAddNewHost,
   onClose,
@@ -230,6 +233,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [uploadsStats, setUploadsStats] = useState<UploadsCacheStats | null>(null);
   const [cleaningUploads, setCleaningUploads] = useState(false);
   const [uploadsFeedback, setUploadsFeedback] = useState<string | null>(null);
+  const [reconnectingSshKey, setReconnectingSshKey] = useState<string | null>(null);
+
+  const handleReconnectSsh = (provider: ProviderId, remoteHost: string) => {
+    if (!onReconnectProvider) return;
+    const key = `${provider}:${remoteHost}`;
+    setReconnectingSshKey(key);
+    onReconnectProvider(provider, remoteHost);
+    window.setTimeout(() => {
+      setReconnectingSshKey((cur) => (cur === key ? null : cur));
+    }, 3000);
+  };
 
   useEffect(() => {
     let active = true;
@@ -943,30 +957,74 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="settings-group-title">{t('Connected Local Agents', '本机已接入 Agent')}</div>
             <div className="settings-card">
               {providers.map((p) => (
-                <div key={p.id} className="pref-row">
-                  <div className="pref-copy">
-                    <strong>{p.displayName}</strong>
-                    <span>
+                <div key={p.id} className="provider-status-block">
+                  <div className="pref-row">
+                    <div className="pref-copy">
+                      <strong>{p.displayName}</strong>
+                      <span>
+                        {p.available
+                          ? p.version || t('Ready', '已就绪')
+                          : p.reason || t('Not installed', '未安装')}
+                      </span>
+                    </div>
+                    <span
+                      className={`status-chip ${
+                        p.available && p.connected
+                          ? 'status-online'
+                          : p.available
+                            ? 'status-running'
+                            : 'status-error'
+                      }`}
+                    >
                       {p.available
-                        ? p.version || t('Ready', '已就绪')
-                        : p.reason || t('Not installed', '未安装')}
+                        ? p.connected
+                          ? t('Online', '在线')
+                          : t('Ready', '就绪')
+                        : t('N/A', '未安装')}
                     </span>
                   </div>
-                  <span
-                    className={`status-chip ${
-                      p.available && p.connected
-                        ? 'status-online'
-                        : p.available
-                          ? 'status-running'
-                          : 'status-error'
-                    }`}
-                  >
-                    {p.available
-                      ? p.connected
-                        ? t('Online', '在线')
-                        : t('Ready', '就绪')
-                      : t('N/A', '未安装')}
-                  </span>
+                  {p.sshHosts && p.sshHosts.length > 0 && (
+                    <div className="provider-ssh-list">
+                      {p.sshHosts.map((host) => {
+                        const sshKey = `${p.id}:${host.alias}`;
+                        const busy = reconnectingSshKey === sshKey;
+                        return (
+                          <div key={host.alias} className="provider-ssh-row">
+                            <div className="provider-ssh-info">
+                              <span
+                                className={`ssh-status-dot ${host.connected ? 'online' : 'offline'}`}
+                              />
+                              <span className="provider-ssh-name">
+                                SSH · {host.displayName}
+                              </span>
+                              {host.connected && host.writable === false && (
+                                <span className="provider-ssh-note">
+                                  {t('Read-only', '只读')}
+                                </span>
+                              )}
+                              {!host.connected && host.reason && (
+                                <span className="provider-ssh-note" title={host.reason}>
+                                  {host.reason}
+                                </span>
+                              )}
+                            </div>
+                            {onReconnectProvider && (
+                              <button
+                                type="button"
+                                className="ssh-reconnect-btn"
+                                disabled={busy}
+                                onClick={() => handleReconnectSsh(p.id, host.alias)}
+                                title={t('Reconnect SSH host', '重连该 SSH 主机')}
+                              >
+                                <RefreshCw size={11} className={busy ? 'spin' : ''} />
+                                <span>{busy ? t('Connecting...', '重连中...') : t('Reconnect', '重连')}</span>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

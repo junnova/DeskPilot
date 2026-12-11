@@ -278,9 +278,24 @@ export const App: React.FC = () => {
             refreshTimeoutRef.current = null;
           }
           setRefreshingSessions(false);
+          const prevByKey = new Map(
+            sessionsRef.current.map((s) => [makeSessionKey(s.provider, s.id), s]),
+          );
           const deduped = new Map<string, SessionSummary>();
-          for (const s of msg.sessions) {
-            const key = makeSessionKey(s.provider, s.id);
+          for (const rawSession of msg.sessions) {
+            const key = makeSessionKey(rawSession.provider, rawSession.id);
+            const oldSession = prevByKey.get(key);
+            const s: SessionSummary = oldSession
+              ? {
+                  ...rawSession,
+                  contextUsage: rawSession.contextUsage ?? oldSession.contextUsage,
+                  lastTurnDurationMs: rawSession.lastTurnDurationMs ?? oldSession.lastTurnDurationMs,
+                  activeTurnStartedAt:
+                    rawSession.status === 'running'
+                      ? (rawSession.activeTurnStartedAt ?? oldSession.activeTurnStartedAt)
+                      : undefined,
+                }
+              : rawSession;
             const prev = deduped.get(key);
             if (!prev || s.updatedAt >= prev.updatedAt) {
               deduped.set(key, s);
@@ -648,6 +663,13 @@ export const App: React.FC = () => {
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [phase, requestRefreshSessions]);
+
+  // Keep bridge notification / approval locale aligned with user's mobile language preference
+  useEffect(() => {
+    if (phase !== 'connected') return;
+    const loc = resolveUiLocale(prefs.locale);
+    clientRef.current?.send({ type: 'client.locale', locale: loc });
+  }, [phase, prefs.locale]);
 
   // Handle Service Worker notification clicks targeting a specific session
   useEffect(() => {
@@ -1158,6 +1180,13 @@ export const App: React.FC = () => {
           onReconnect={() => {
             setLatencyMs(null);
             clientRef.current?.reconnectNow();
+          }}
+          onReconnectProvider={(provider, remoteHost) => {
+            clientRef.current?.send({
+              type: 'provider.reconnect',
+              provider,
+              remoteHost,
+            });
           }}
           onSwitchHost={(host) => {
             setConnError(undefined);

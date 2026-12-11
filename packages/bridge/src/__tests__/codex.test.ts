@@ -1,8 +1,15 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { CodexEndpoint } from '../adapters/codex.js';
+import {
+  CodexEndpoint,
+  parseCodexTokenUsage,
+  readCodexRolloutTokenUsage,
+} from '../adapters/codex.js';
 
 interface FakeServerBehavior {
   unloadOnUnsubscribe?: boolean;
@@ -473,6 +480,144 @@ describe('CodexEndpoint writer-lock release', () => {
       expect(srv.methodsCalled).toContain('thread/fork');
       expect(srv.methodsCalled).toContain('turn/start');
       expect(forked.status).toBe('running');
+    } finally {
+      await endpoint.dispose();
+    }
+  });
+
+  it('tracks context token usage, live turn start, turn duration, and forceReconnect', async () => {
+    expect(
+      parseCodexTokenUsage({
+        last: { totalTokens: 84_000 },
+        total: { totalTokens: 120_000 },
+        modelContextWindow: 200_000,
+      }),
+    ).toEqual({
+      usedTokens: 84_000,
+      contextWindow: 200_000,
+      totalTokens: 120_000,
+      percent: 42,
+    });
+
+    // Verify reading latest token_count from a local Codex rollout JSONL file
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskpilot-codex-usage-'));
+    try {
+      const rolloutPath = path.join(tmpDir, 'rollout.jsonl');
+      fs.writeFileSync(
+        rolloutPath,
+        [
+          JSON.stringify({ type: 'session_meta', payload: { id: 'thr-1' } }),
+          JSON.stringify({
+            type: 'event_msg',
+            payload: {
+              type: 'token_count',
+              info: {
+                last_token_usage: { total_tokens: 51_680 },
+                total_token_usage: { total_tokens: 446_487 },
+                model_context_window: 258_400,
+              },
+            },
+          }),
+        ].join('\n'),
+        'utf8',
+      );
+      expect(readCodexRolloutTokenUsage(rolloutPath)).toEqual({
+        usedTokens: 51_680,
+        contextWindow: 258_400,
+        totalTokens: 446_487,
+        percent: 20,
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    let spawnCount = 0;
+    let srv!: FakeAppServer;
+    const updates: Array<{
+      percent?: number;
+      activeTurnStartedAt?: number;
+      lastTurnDurationMs?: number;
+    }> = [];
+
+    const endpoint = new CodexEndpoint({
+      spawnFactory: () => {
+        spawnCount += 1;
+        srv = new FakeAppServer();
+        return srv as unknown as ChildProcess;
+      },
+      events: {
+        onStatusChange() {},
+        onSessionUpdated(s) {
+          updates.push({
+            percent: s.contextUsage?.percent,
+            activeTurnStartedAt: s.activeTurnStartedAt,
+            lastTurnDurationMs: s.lastTurnDurationMs,
+          });
+        },
+        onMessageUpsert() {},
+        onMessageDelta() {},
+        onInteractionRequested() {},
+        onInteractionResolved() {},
+        onNotification() {},
+      },
+    });
+
+    try {
+      await endpoint.ensureStarted();
+      await endpoint.listSessions(10);
+
+      // Simulate thread/started + turn/started + thread/tokenUsage/updated + turn/completed
+      srv.stdout.write(
+        `${JSON.stringify({
+          method: 'thread/started',
+          params: { thread: { id: 'thr-metrics', name: 'Metrics Thread', cwd: '/repo' } },
+        })}\n`,
+      );
+      srv.stdout.write(
+        `${JSON.stringify({
+          method: 'turn/started',
+          params: {
+            threadId: 'thr-metrics',
+            turn: { id: 't-1', status: 'inProgress', startedAt: 1_700_000_000 },
+          },
+        })}\n`,
+      );
+      srv.stdout.write(
+        `${JSON.stringify({
+          method: 'thread/tokenUsage/updated',
+          params: {
+            threadId: 'thr-metrics',
+            turnId: 't-1',
+            tokenUsage: {
+              last: { totalTokens: 160_000 },
+              total: { totalTokens: 180_000 },
+              modelContextWindow: 200_000,
+            },
+          },
+        })}\n`,
+      );
+      srv.stdout.write(
+        `${JSON.stringify({
+          method: 'turn/completed',
+          params: {
+            threadId: 'thr-metrics',
+            turn: { id: 't-1', status: 'completed', durationMs: 14_500 },
+          },
+        })}\n`,
+      );
+
+      await waitFor(
+        () =>
+          updates.some((u) => u.percent === 80) &&
+          updates.some((u) => u.lastTurnDurationMs === 14_500),
+      );
+      expect(updates.some((u) => u.activeTurnStartedAt === 1_700_000_000_000)).toBe(true);
+
+      // forceReconnect restarts the underlying process cleanly
+      const beforeSpawns = spawnCount;
+      await endpoint.forceReconnect();
+      expect(spawnCount).toBe(beforeSpawns + 1);
+      expect(endpoint.isConnected).toBe(true);
     } finally {
       await endpoint.dispose();
     }

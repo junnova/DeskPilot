@@ -2,6 +2,7 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
+[![CI](https://github.com/junnova/DeskPilot/actions/workflows/ci.yml/badge.svg)](https://github.com/junnova/DeskPilot/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/deskpilot-cli?color=0ea5e9&label=npm)](https://www.npmjs.com/package/deskpilot-cli)
 [![npm downloads](https://img.shields.io/npm/dm/deskpilot-cli?color=10b981&label=downloads)](https://www.npmjs.com/package/deskpilot-cli)
 [![license](https://img.shields.io/github/license/junnova/DeskPilot?color=6366f1)](https://github.com/junnova/DeskPilot/blob/main/LICENSE)
@@ -24,7 +25,7 @@
 ## Highlights
 
 - **Scan Once, Zero App Install**: Scan the terminal QR code to open the mobile-first PWA (installable to your home screen, auto English/Chinese UI). Tokens persist locally for instant reconnects.
-- **Multi-Agent & SSH Hub**: Manage **Antigravity**, **Codex**, and **Claude Code** sessions across your local machine and SSH hosts in one feed — with status filters, pinning, and **live mid-session switching for models, reasoning effort, and Claude permission modes**.
+- **Multi-Agent & SSH Hub**: Manage **Antigravity**, **Codex**, and **Claude Code** sessions across your local machine and SSH hosts in one feed — with status filters, pinning, interactive approvals, and **live mid-session switching for models, reasoning effort, and Claude permission modes**.
 - **Visual Diffs & Git Review**: Approval cards and tool steps render color-coded unified diffs; tap the top-bar **Git Changes drawer** anytime for a read-only working tree review.
 - **Images, Files & Mobile Ergonomics**: Upload screenshots or files from your phone (stored outside your repo so `git status` stays clean), preview Markdown/logs read-only, enjoy per-session drafts, ⚡ quick-prompt chips, and keyboard or cloud voice dictation.
 - **Off-Screen Push Notifications**: Get lock-screen alerts via **ntfy / Telegram / Bark / Feishu / Webhook** with a single-use 15-minute jump ticket so tapping a notification opens the exact session without exposing your main token.
@@ -53,7 +54,7 @@
 | :--- | :--- | :--- |
 | **Antigravity (`agy`)** | Install & log in via the [official docs](https://antigravity.google/docs/cli/reference), verify with `agy --version` | View desktop history live; sending from phone uses `agy` CLI |
 | **Codex (`codex`)** | `npm install -g @openai/codex` then run `codex` to sign in | Two-way thread sync, command & file diff approvals |
-| **Claude Code (`claude`)** | `npm install -g @anthropic-ai/claude-code` then run `claude` to sign in | Two-way session sync, live permission mode switching |
+| **Claude Code (`claude`)** | `npm install -g @anthropic-ai/claude-code` then run `claude` to sign in | Two-way local & SSH sync, per-tool Diff/command approvals, `AskUserQuestion`, permission mode switching |
 
 ### 2. Install & Run
 

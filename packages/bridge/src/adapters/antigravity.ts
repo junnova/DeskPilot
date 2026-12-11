@@ -10,10 +10,12 @@ import type {
   InteractionReply,
   MessageAttachment,
   ProviderModelOption,
+  ProviderSshHostStatus,
   ProviderStatus,
   SessionSummary,
 } from '@deskpilot/protocol';
 import type { AdapterEvents, AdapterSessionHistory, AgentAdapter } from './types.js';
+import { tr } from '../i18n.js';
 import { discoverCodexSshHosts, type CodexSshHostSpec } from './codex.js';
 import {
   buildPromptWithAttachments,
@@ -528,6 +530,8 @@ export class AntigravityAdapter implements AgentAdapter {
   private readonly discovered = new Map<string, DiscoveredAgySession>();
   private readonly memoryMessages = new Map<string, ChatMessage[]>();
   private readonly activeProcs = new Map<string, ChildProcess>();
+  private readonly activeTurnStartedAt = new Map<string, number>();
+  private readonly lastTurnDurationMs = new Map<string, number>();
   // Maps a public session ID (local or ssh::<host>::<id>) to a raw CLI conversation ID on that same host
   private readonly cliConversationMap = new Map<string, string>();
   private readonly watchers = new Map<string, AgyWatcherState>();
@@ -551,8 +555,10 @@ export class AntigravityAdapter implements AgentAdapter {
       this.scanLocalSessions(60);
       await this.fetchAvailableModels();
     } else {
-      this.reason =
-        '未检测到 Antigravity CLI (agy)，请运行官方安装脚本安装后即可自动启用';
+      this.reason = tr(
+        'Antigravity CLI (agy) not found. Install it via the official install script and sign in to enable automatically.',
+        '未检测到 Antigravity CLI (agy)，请运行官方安装脚本安装后即可自动启用',
+      );
     }
 
     const sshSpecs = discoverCodexSshHosts(this.extraSshHosts);
@@ -607,10 +613,24 @@ export class AntigravityAdapter implements AgentAdapter {
     }
     if (reachableRemotes.length > 0) {
       const labels = reachableRemotes.map((h) =>
-        h.agyPath ? h.spec.displayName : `${h.spec.displayName}(只读)`,
+        h.agyPath
+          ? h.spec.displayName
+          : `${h.spec.displayName}(${tr('read-only', '只读')})`,
       );
       versionParts.push(`SSH: ${labels.join(', ')}`);
     }
+
+    const sshHosts: ProviderSshHostStatus[] = Array.from(this.remoteHosts.values()).map((h) => ({
+      alias: h.spec.alias,
+      displayName: h.spec.displayName,
+      connected: h.reachable,
+      writable: Boolean(h.agyPath),
+      reason: !h.reachable
+        ? tr('SSH unreachable', 'SSH 暂不可达')
+        : !h.agyPath
+          ? tr('agy CLI not installed (read-only)', '未安装 agy CLI（只读）')
+          : undefined,
+    }));
 
     return {
       id: this.id,
@@ -618,8 +638,14 @@ export class AntigravityAdapter implements AgentAdapter {
       available: anyAvailable,
       connected: anyAvailable,
       version: versionParts.length > 0 ? versionParts.join(' · ') : undefined,
-      reason: anyAvailable ? undefined : this.reason,
+      reason: anyAvailable
+        ? undefined
+        : tr(
+            'Antigravity CLI (agy) not found. Install it via the official install script and sign in to enable automatically.',
+            '未检测到 Antigravity CLI (agy)，请运行官方安装脚本安装后即可自动启用',
+          ),
       models: this.models.length > 0 ? this.models : undefined,
+      sshHosts: sshHosts.length > 0 ? sshHosts : undefined,
       capabilities: {
         streaming: true,
         approvals: false,
@@ -629,6 +655,25 @@ export class AntigravityAdapter implements AgentAdapter {
         resumeSession: true,
       },
     };
+  }
+
+  async reconnect(remoteHost?: string): Promise<void> {
+    if (!this.sshBin || this.remoteHosts.size === 0) {
+      this.events?.onStatusChange(this.getStatus());
+      return;
+    }
+    const targets = remoteHost
+      ? [this.remoteHosts.get(remoteHost)].filter((h): h is RemoteAgyHostState => Boolean(h))
+      : Array.from(this.remoteHosts.values());
+    await Promise.all(
+      targets.map(async (hostState) => {
+        await this.probeRemoteHost(hostState);
+        if (hostState.reachable && hostState.hasBrain) {
+          await this.scanRemoteHostSessions(hostState, 60, true);
+        }
+      }),
+    );
+    this.events?.onStatusChange(this.getStatus());
   }
 
   async listSessions(
@@ -688,7 +733,9 @@ export class AntigravityAdapter implements AgentAdapter {
     const summary = this.sessions.get(sessionId) || {
       id: sessionId,
       provider: this.id,
-      title: messages.find((m) => m.role === 'user')?.content.slice(0, 60) || 'Antigravity 会话',
+      title:
+        messages.find((m) => m.role === 'user')?.content.slice(0, 60) ||
+        tr('Antigravity Session', 'Antigravity 会话'),
       cwd: process.cwd(),
       status: this.activeProcs.has(sessionId) ? 'running' : 'idle',
       createdAt: messages[0]?.createdAt || Date.now(),
@@ -719,7 +766,7 @@ export class AntigravityAdapter implements AgentAdapter {
       const summary: SessionSummary = {
         id: publicId,
         provider: this.id,
-        title: options.prompt?.trim().slice(0, 60) || '新 Antigravity 会话',
+        title: options.prompt?.trim().slice(0, 60) || tr('New Antigravity Session', '新 Antigravity 会话'),
         cwd: options.cwd || '~',
         remoteHost: hostState.spec.alias,
         status: 'idle',
@@ -746,7 +793,7 @@ export class AntigravityAdapter implements AgentAdapter {
     const summary: SessionSummary = {
       id: localId,
       provider: this.id,
-      title: options.prompt?.trim().slice(0, 60) || '新 Antigravity 会话',
+      title: options.prompt?.trim().slice(0, 60) || tr('New Antigravity Session', '新 Antigravity 会话'),
       cwd: options.cwd || process.cwd(),
       status: 'idle',
       createdAt: now,
@@ -791,7 +838,7 @@ export class AntigravityAdapter implements AgentAdapter {
       : {
           id: sessionId,
           provider: this.id,
-          title: 'Antigravity 会话',
+          title: tr('Antigravity Session', 'Antigravity 会话'),
           cwd: process.cwd(),
           remoteHost,
           status: 'idle',
@@ -813,7 +860,12 @@ export class AntigravityAdapter implements AgentAdapter {
   ): Promise<void> {
     const { remoteHost, rawSessionId } = decodeAntigravitySessionId(sessionId);
     if (this.activeProcs.has(sessionId)) {
-      throw new Error('该 Antigravity 会话正在执行中，请等待完成或先停止当前任务。');
+      throw new Error(
+        tr(
+          'This Antigravity session is already running. Wait for it to finish or cancel the current turn first.',
+          '该 Antigravity 会话正在执行中，请等待完成或先停止当前任务。',
+        ),
+      );
     }
 
     let remoteHostState: RemoteAgyHostState | null = null;
@@ -842,12 +894,15 @@ export class AntigravityAdapter implements AgentAdapter {
     this.appendMemoryMessage(sessionId, userMsg);
     this.events?.onMessageUpsert(this.id, sessionId, userMsg);
 
-    const titleFallback = displayText || attachments?.[0]?.name || '附件消息';
+    this.activeTurnStartedAt.set(sessionId, now);
+    const titleFallback = displayText || attachments?.[0]?.name || tr('Attachment message', '附件消息');
     const summary: SessionSummary = {
       id: sessionId,
       provider: this.id,
       title:
-        !existing || existing.title === '新 Antigravity 会话'
+        !existing ||
+        existing.title === '新 Antigravity 会话' ||
+        existing.title === 'New Antigravity Session'
           ? titleFallback.slice(0, 60)
           : existing.title,
       cwd,
@@ -857,6 +912,8 @@ export class AntigravityAdapter implements AgentAdapter {
       updatedAt: now,
       model: existing?.model,
       reasoningEffort: existing?.reasoningEffort,
+      activeTurnStartedAt: now,
+      lastTurnDurationMs: this.lastTurnDurationMs.get(sessionId) ?? existing?.lastTurnDurationMs,
       pendingInteractionCount: 0,
     };
     this.sessions.set(sessionId, summary);
@@ -900,8 +957,14 @@ export class AntigravityAdapter implements AgentAdapter {
         sessionId,
         role: 'system',
         content: remoteHost
-          ? `提示：远端 Antigravity 桌面端与 CLI 会话库隔离，本次追问由 ${remoteHost} 上的 agy 接力执行并保留在 DeskPilot 中。`
-          : '提示：Antigravity 桌面端与 CLI 会话库隔离，本次追问由本机 agy 接力执行并保留在 DeskPilot 中（不会反向写入桌面端窗口）。',
+          ? tr(
+              `Note: Remote Antigravity Desktop and CLI store sessions separately. This follow-up is handed off to agy on ${remoteHost} and preserved in DeskPilot.`,
+              `提示：远端 Antigravity 桌面端与 CLI 会话库隔离，本次追问由 ${remoteHost} 上的 agy 接力执行并保留在 DeskPilot 中。`,
+            )
+          : tr(
+              'Note: Antigravity Desktop and CLI store sessions separately. This follow-up is handed off to local agy and preserved in DeskPilot (it does not write back to the Desktop window).',
+              '提示：Antigravity 桌面端与 CLI 会话库隔离，本次追问由本机 agy 接力执行并保留在 DeskPilot 中（不会反向写入桌面端窗口）。',
+            ),
         createdAt: now - 1,
       };
       this.appendMemoryMessage(sessionId, hintMsg);
@@ -1109,13 +1172,21 @@ export class AntigravityAdapter implements AgentAdapter {
 
     child.on('exit', (code, signal) => {
       this.activeProcs.delete(sessionId);
+      const startedMs = this.activeTurnStartedAt.get(sessionId);
+      this.activeTurnStartedAt.delete(sessionId);
+      if (startedMs) {
+        this.lastTurnDurationMs.set(sessionId, Math.max(0, Date.now() - startedMs));
+      }
       const isError = code !== 0 && !signal;
       if (isError && stderrText.trim()) {
         const errMsg: ChatMessage = {
           id: `err-${crypto.randomUUID()}`,
           sessionId,
           role: 'system',
-          content: `Antigravity CLI${remoteHost ? ` (${remoteHost})` : ''} 执行失败 (exit ${code}): ${stderrText.trim().slice(0, 600)}`,
+          content: tr(
+            `Antigravity CLI${remoteHost ? ` (${remoteHost})` : ''} failed (exit ${code}): ${stderrText.trim().slice(0, 600)}`,
+            `Antigravity CLI${remoteHost ? ` (${remoteHost})` : ''} 执行失败 (exit ${code}): ${stderrText.trim().slice(0, 600)}`,
+          ),
           createdAt: Date.now(),
         };
         this.appendMemoryMessage(sessionId, errMsg);
@@ -1138,6 +1209,8 @@ export class AntigravityAdapter implements AgentAdapter {
         const updated: SessionSummary = {
           ...curr,
           status: isError ? 'error' : 'idle',
+          activeTurnStartedAt: undefined,
+          lastTurnDurationMs: this.lastTurnDurationMs.get(sessionId) ?? curr.lastTurnDurationMs,
           updatedAt: Date.now(),
         };
         this.sessions.set(sessionId, updated);
@@ -1147,8 +1220,13 @@ export class AntigravityAdapter implements AgentAdapter {
             isError ? 'turn_failed' : 'turn_completed',
             this.id,
             sessionId,
-            `${isError ? '任务失败' : '任务完成'}：${updated.title}`,
-            isError ? stderrText.trim().slice(0, 120) || '执行出错' : 'Antigravity 已完成回复',
+            tr(
+              `${isError ? 'Task failed' : 'Task completed'}: ${updated.title}`,
+              `${isError ? '任务失败' : '任务完成'}：${updated.title}`,
+            ),
+            isError
+              ? stderrText.trim().slice(0, 120) || tr('Execution failed', '执行出错')
+              : tr('Antigravity finished replying', 'Antigravity 已完成回复'),
           );
         }
       }
@@ -1259,7 +1337,12 @@ export class AntigravityAdapter implements AgentAdapter {
   }
 
   async respondInteraction(_reply: InteractionReply): Promise<void> {
-    throw new Error('Antigravity CLI print 模式暂不支持交互式审批回传。');
+    throw new Error(
+      tr(
+        'Antigravity CLI print mode does not support interactive approval callbacks yet.',
+        'Antigravity CLI print 模式暂不支持交互式审批回传。',
+      ),
+    );
   }
 
   watchSession(sessionId: string): void {
@@ -1365,7 +1448,12 @@ export class AntigravityAdapter implements AgentAdapter {
 
   private async ensureRemoteAgyReady(remoteHost: string): Promise<RemoteAgyHostState> {
     if (!this.sshBin) {
-      throw new Error('本机未找到 ssh 命令，无法连接远端 Antigravity 主机。');
+      throw new Error(
+        tr(
+          'ssh command not found on this machine; cannot connect to remote Antigravity host.',
+          '本机未找到 ssh 命令，无法连接远端 Antigravity 主机。',
+        ),
+      );
     }
     let hostState = this.remoteHosts.get(remoteHost);
     if (!hostState) {
@@ -1382,11 +1470,19 @@ export class AntigravityAdapter implements AgentAdapter {
       this.events?.onStatusChange(this.getStatus());
     }
     if (!hostState.reachable) {
-      throw new Error(`无法通过免密 SSH 连接到远端主机 ${remoteHost}。`);
+      throw new Error(
+        tr(
+          `Cannot connect to remote host ${remoteHost} via passwordless SSH.`,
+          `无法通过免密 SSH 连接到远端主机 ${remoteHost}。`,
+        ),
+      );
     }
     if (!hostState.agyPath) {
       throw new Error(
-        `远端主机 ${remoteHost} 尚未安装 Antigravity CLI (agy)，当前仅支持查看历史与实时监控。在远端执行 "curl -fsSL https://antigravity.google/cli/install.sh | bash" 并完成登录后即可直接远程对话。`,
+        tr(
+          `Antigravity CLI (agy) is not installed on ${remoteHost} (currently read-only for history & live monitoring). Install it remotely with "curl -fsSL https://antigravity.google/cli/install.sh | bash" and sign in to enable remote chat.`,
+          `远端主机 ${remoteHost} 尚未安装 Antigravity CLI (agy)，当前仅支持查看历史与实时监控。在远端执行 "curl -fsSL https://antigravity.google/cli/install.sh | bash" 并完成登录后即可直接远程对话。`,
+        ),
       );
     }
     return hostState;
@@ -1636,6 +1732,8 @@ process.stdout.write(JSON.stringify(out) + '\\n');
               : existing?.status === 'running' && !item.summaryMeta?.status
                 ? 'running'
                 : 'idle',
+          activeTurnStartedAt: this.activeTurnStartedAt.get(publicId),
+          lastTurnDurationMs: this.lastTurnDurationMs.get(publicId) ?? existing?.lastTurnDurationMs,
         });
       }
 
@@ -1783,7 +1881,9 @@ process.stdout.write(JSON.stringify({ mtimeMs: stat.mtimeMs, size: stat.size, co
     const summary = this.sessions.get(sessionId) || {
       id: sessionId,
       provider: this.id,
-      title: messages.find((m) => m.role === 'user')?.content.slice(0, 60) || 'Antigravity 会话',
+      title:
+        messages.find((m) => m.role === 'user')?.content.slice(0, 60) ||
+        tr('Antigravity Session', 'Antigravity 会话'),
       cwd: '~',
       remoteHost,
       status: this.activeProcs.has(sessionId) ? 'running' : 'idle',
@@ -1893,8 +1993,11 @@ process.stdout.write(JSON.stringify({ mtimeMs: stat.mtimeMs, size: stat.size, co
             'turn_completed',
             this.id,
             sessionId,
-            `回复已更新：${updated.title}`,
-            `远端 Antigravity (${hostState.spec.displayName}) 已输出新回复`,
+            tr(`Reply updated: ${updated.title}`, `回复已更新：${updated.title}`),
+            tr(
+              `Remote Antigravity (${hostState.spec.displayName}) posted a new reply`,
+              `远端 Antigravity (${hostState.spec.displayName}) 已输出新回复`,
+            ),
           );
         }
         state.wasRunning = looksRunning;
@@ -2007,8 +2110,8 @@ process.stdout.write(JSON.stringify({ mtimeMs: stat.mtimeMs, size: stat.size, co
           'turn_completed',
           this.id,
           sessionId,
-          `回复已更新：${updated.title}`,
-          '桌面端 Antigravity 已输出新回复',
+          tr(`Reply updated: ${updated.title}`, `回复已更新：${updated.title}`),
+          tr('Antigravity Desktop posted a new reply', '桌面端 Antigravity 已输出新回复'),
         );
       }
       state.wasRunning = looksRunning;
@@ -2140,6 +2243,8 @@ process.stdout.write(JSON.stringify({ mtimeMs: stat.mtimeMs, size: stat.size, co
             : existing?.status === 'running' && dbMeta === undefined
               ? 'running'
               : 'idle',
+        activeTurnStartedAt: this.activeTurnStartedAt.get(item.id),
+        lastTurnDurationMs: this.lastTurnDurationMs.get(item.id) ?? existing?.lastTurnDurationMs,
       });
     }
 

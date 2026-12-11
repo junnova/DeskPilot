@@ -3,7 +3,7 @@ import {
   type ClientMessage,
   type ServerMessage,
 } from '@deskpilot/protocol';
-import { tr } from './i18n';
+import { getActiveLocale, tr } from './i18n';
 
 export interface SavedHost {
   id: string;
@@ -113,6 +113,7 @@ export class DeskPilotWsClient {
         token: this.token,
         protocolVersion: PROTOCOL_VERSION,
         clientName: 'DeskPilot Web PWA',
+        locale: getActiveLocale(),
       });
     };
 

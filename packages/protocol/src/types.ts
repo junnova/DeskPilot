@@ -26,6 +26,14 @@ export interface ProviderModelOption {
   isDefault?: boolean;
 }
 
+export interface ProviderSshHostStatus {
+  alias: string;
+  displayName: string;
+  connected: boolean;
+  writable?: boolean;
+  reason?: string;
+}
+
 export interface ProviderStatus {
   id: ProviderId;
   displayName: string;
@@ -34,10 +42,18 @@ export interface ProviderStatus {
   version?: string;
   reason?: string;
   models?: ProviderModelOption[];
+  sshHosts?: ProviderSshHostStatus[];
   capabilities: ProviderCapabilities;
 }
 
-export type ClaudePermissionMode = 'default' | 'acceptEdits' | 'plan';
+export type ClaudePermissionMode = 'default' | 'acceptEdits' | 'auto' | 'plan';
+
+export interface SessionContextUsage {
+  usedTokens: number;
+  contextWindow?: number;
+  totalTokens?: number;
+  percent?: number;
+}
 
 export interface SessionSummary {
   id: string;
@@ -52,6 +68,9 @@ export interface SessionSummary {
   reasoningEffort?: string;
   permissionMode?: ClaudePermissionMode;
   activeTurnId?: string;
+  activeTurnStartedAt?: number;
+  lastTurnDurationMs?: number;
+  contextUsage?: SessionContextUsage;
   pendingInteractionCount: number;
   preview?: string;
 }

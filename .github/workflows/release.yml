@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish deskpilot-cli & GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+          cache: pnpm
+
+      - name: Verify tag matches package version
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(node -p "require('./packages/bridge/package.json').version")"
+          echo "Tag version: ${TAG_VER}, package version: ${PKG_VER}"
+          if [ "${TAG_VER}" != "${PKG_VER}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match packages/bridge/package.json version (${PKG_VER})"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build, typecheck, and test
+        run: |
+          pnpm build
+          pnpm typecheck
+          pnpm test
+
+      - name: Publish deskpilot-cli to npm
+        working-directory: packages/bridge
+        env:
+          # Supports either npm Trusted Publishing (OIDC via id-token: write)
+          # or an optional NPM_TOKEN repository secret as fallback.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if npm view "deskpilot-cli@${PKG_VER}" version >/dev/null 2>&1; then
+            echo "deskpilot-cli@${PKG_VER} is already published on npm; skipping publish."
+          else
+            npm publish --access public --provenance
+          fi
+
+      - name: Create GitHub Release if missing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            echo "GitHub Release ${GITHUB_REF_NAME} already exists; skipping."
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              --title "DeskPilot ${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi

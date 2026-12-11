@@ -8,6 +8,7 @@ import type {
 } from '@deskpilot/protocol';
 import type { CodexSshHostSpec } from './adapters/codex.js';
 import { MediaError, resolveAllowedSshHost } from './media.js';
+import { tr } from './i18n.js';
 import { resolveCliBinary, spawnResolvedCli, type ResolvedCli } from './utils/cliSpawn.js';
 
 const MAX_GIT_FILES = 200;
@@ -237,14 +238,17 @@ export function formatUntrackedFileAsDiff(filePath: string, content: string): {
 export function validateRelativeGitPath(rawPath: string): string {
   const cleaned = (rawPath || '').trim().replace(/\\/g, '/');
   if (!cleaned || cleaned.includes('\0')) {
-    throw new MediaError(400, '无效的文件路径');
+    throw new MediaError(400, tr('Invalid file path', '无效的文件路径'));
   }
   if (cleaned.startsWith('-') || cleaned.startsWith('/') || /^[A-Za-z]:/.test(cleaned)) {
-    throw new MediaError(400, '文件路径必须为仓库内相对路径');
+    throw new MediaError(
+      400,
+      tr('File path must be relative to the repository root', '文件路径必须为仓库内相对路径'),
+    );
   }
   const segments = cleaned.split('/');
   if (segments.some((seg) => seg === '..')) {
-    throw new MediaError(400, '不允许跨目录访问');
+    throw new MediaError(400, tr('Directory traversal is not allowed', '不允许跨目录访问'));
   }
   return cleaned;
 }
@@ -278,7 +282,7 @@ function runCommandWithTimeout(
       } catch {
         // ignore
       }
-      reject(new MediaError(504, 'Git 命令执行超时'));
+      reject(new MediaError(504, tr('Git command timed out', 'Git 命令执行超时')));
     }, timeoutMs);
 
     child.stdout?.on('data', (chunk: Buffer) => {
@@ -300,7 +304,7 @@ function runCommandWithTimeout(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      reject(new MediaError(500, `执行命令失败: ${err.message}`));
+      reject(new MediaError(500, tr(`Command failed: ${err.message}`, `执行命令失败: ${err.message}`)));
     });
 
     child.on('close', (code) => {
@@ -319,7 +323,7 @@ function runCommandWithTimeout(
 async function runLocalGit(cwd: string, gitArgs: string[]): Promise<ExecResult> {
   const gitBin = resolveCliBinary('git');
   if (!gitBin) {
-    throw new MediaError(500, '本机未安装 git 命令');
+    throw new MediaError(500, tr('git is not installed on this machine', '本机未安装 git 命令'));
   }
   return runCommandWithTimeout(
     gitBin,
@@ -335,11 +339,11 @@ async function runRemoteShell(
 ): Promise<ExecResult> {
   const spec = resolveAllowedSshHost(remoteHost, extraSshHosts);
   if (!spec) {
-    throw new MediaError(403, `未识别的 SSH 远端主机: ${remoteHost}`);
+    throw new MediaError(403, tr(`Unrecognized SSH remote host: ${remoteHost}`, `未识别的 SSH 远端主机: ${remoteHost}`));
   }
   const sshBin = resolveCliBinary('ssh');
   if (!sshBin) {
-    throw new MediaError(500, '本机未找到 ssh 命令');
+    throw new MediaError(500, tr('ssh command not found on this machine', '本机未找到 ssh 命令'));
   }
   return runCommandWithTimeout(sshBin, buildSshArgs(spec, remoteCmd), REMOTE_GIT_TIMEOUT_MS);
 }
@@ -347,17 +351,17 @@ async function runRemoteShell(
 function validateCwdInput(rawCwd: string, isRemote: boolean): string {
   const cwd = (rawCwd || '').trim();
   if (!cwd || cwd.includes('\0')) {
-    throw new MediaError(400, '缺少有效的工作目录');
+    throw new MediaError(400, tr('Missing valid working directory', '缺少有效的工作目录'));
   }
   if (!isRemote) {
     try {
       const stat = fs.statSync(cwd);
       if (!stat.isDirectory()) {
-        throw new MediaError(400, '工作目录不存在或不是文件夹');
+        throw new MediaError(400, tr('Working directory does not exist or is not a folder', '工作目录不存在或不是文件夹'));
       }
     } catch (err) {
       if (err instanceof MediaError) throw err;
-      throw new MediaError(404, '工作目录不存在');
+      throw new MediaError(404, tr('Working directory does not exist', '工作目录不存在'));
     }
   }
   return cwd;
@@ -392,13 +396,19 @@ export async function readGitStatus(options: GitQueryOptions): Promise<GitStatus
 
     const res = await runRemoteShell(remoteHost, remoteCmd, options.extraSshHosts);
     if (res.code === 44) {
-      throw new MediaError(404, `远端目录不存在: ${cwd}`);
+      throw new MediaError(404, tr(`Remote directory not found: ${cwd}`, `远端目录不存在: ${cwd}`));
     }
     if (res.code === 45) {
       return { isGitRepo: false, files: [], totalAdditions: 0, totalDeletions: 0 };
     }
     if (res.code !== 0) {
-      throw new MediaError(502, `读取远端 Git 状态失败: ${res.stderr.trim() || `exit ${res.code}`}`);
+      throw new MediaError(
+        502,
+        tr(
+          `Failed to read remote Git status: ${res.stderr.trim() || `exit ${res.code}`}`,
+          `读取远端 Git 状态失败: ${res.stderr.trim() || `exit ${res.code}`}`,
+        ),
+      );
     }
 
     const [rootPart, after1 = ''] = res.stdout.split(`${sep1}\n`);
@@ -420,7 +430,13 @@ export async function readGitStatus(options: GitQueryOptions): Promise<GitStatus
   ]);
 
   if (statusRes.code !== 0) {
-    throw new MediaError(500, `读取 Git 状态失败: ${statusRes.stderr.trim() || `exit ${statusRes.code}`}`);
+    throw new MediaError(
+      500,
+      tr(
+        `Failed to read Git status: ${statusRes.stderr.trim() || `exit ${statusRes.code}`}`,
+        `读取 Git 状态失败: ${statusRes.stderr.trim() || `exit ${statusRes.code}`}`,
+      ),
+    );
   }
 
   return assembleGitStatus(
@@ -494,13 +510,19 @@ export async function readGitFileDiff(options: GitDiffQueryOptions): Promise<Git
       ].join('; ');
       const res = await runRemoteShell(remoteHost, remoteCmd, options.extraSshHosts);
       if (res.code === 44 || res.code === 46) {
-        throw new MediaError(404, '文件不存在');
+        throw new MediaError(404, tr('File not found', '文件不存在'));
       }
       if (res.code === 45) {
-        throw new MediaError(400, '目标目录不是 Git 仓库');
+        throw new MediaError(400, tr('Target directory is not a Git repository', '目标目录不是 Git 仓库'));
       }
       if (res.code !== 0) {
-        throw new MediaError(502, `读取远端未跟踪文件失败: ${res.stderr.trim() || `exit ${res.code}`}`);
+        throw new MediaError(
+          502,
+          tr(
+            `Failed to read remote untracked file: ${res.stderr.trim() || `exit ${res.code}`}`,
+            `读取远端未跟踪文件失败: ${res.stderr.trim() || `exit ${res.code}`}`,
+          ),
+        );
       }
       if (res.stdout.includes('\0')) {
         return { path: relPath, diff: '', truncated: false, binary: true, isUntracked: true };
@@ -521,10 +543,16 @@ export async function readGitFileDiff(options: GitDiffQueryOptions): Promise<Git
       `if git rev-parse --verify HEAD >/dev/null 2>&1; then git -c core.quotepath=false diff --no-color HEAD -- ${qPath}; else git -c core.quotepath=false diff --no-color --cached -- ${qPath}; git -c core.quotepath=false diff --no-color -- ${qPath}; fi`,
     ].join('; ');
     const res = await runRemoteShell(remoteHost, remoteCmd, options.extraSshHosts);
-    if (res.code === 44) throw new MediaError(404, `远端目录不存在: ${cwd}`);
-    if (res.code === 45) throw new MediaError(400, '目标目录不是 Git 仓库');
+    if (res.code === 44) throw new MediaError(404, tr(`Remote directory not found: ${cwd}`, `远端目录不存在: ${cwd}`));
+    if (res.code === 45) throw new MediaError(400, tr('Target directory is not a Git repository', '目标目录不是 Git 仓库'));
     if (res.code !== 0) {
-      throw new MediaError(502, `读取远端 Git Diff 失败: ${res.stderr.trim() || `exit ${res.code}`}`);
+      throw new MediaError(
+        502,
+        tr(
+          `Failed to read remote Git diff: ${res.stderr.trim() || `exit ${res.code}`}`,
+          `读取远端 Git Diff 失败: ${res.stderr.trim() || `exit ${res.code}`}`,
+        ),
+      );
     }
     const isBinary = /Binary files .+ differ/i.test(res.stdout);
     const truncated = truncateDiffOutput(res.stdout);
@@ -538,7 +566,7 @@ export async function readGitFileDiff(options: GitDiffQueryOptions): Promise<Git
 
   const rootRes = await runLocalGit(cwd, ['rev-parse', '--show-toplevel']);
   if (rootRes.code !== 0) {
-    throw new MediaError(400, '目标目录不是 Git 仓库');
+    throw new MediaError(400, tr('Target directory is not a Git repository', '目标目录不是 Git 仓库'));
   }
   const repoRoot = rootRes.stdout.trim();
 
@@ -549,13 +577,13 @@ export async function readGitFileDiff(options: GitDiffQueryOptions): Promise<Git
       absFile !== normalizedRoot &&
       !absFile.startsWith(normalizedRoot + path.sep)
     ) {
-      throw new MediaError(403, '拒绝访问仓库外路径');
+      throw new MediaError(403, tr('Access outside repository is denied', '拒绝访问仓库外路径'));
     }
     let handle: fs.promises.FileHandle;
     try {
       handle = await fs.promises.open(absFile, 'r');
     } catch {
-      throw new MediaError(404, '文件不存在');
+      throw new MediaError(404, tr('File not found', '文件不存在'));
     }
     try {
       const buf = Buffer.alloc(MAX_UNTRACKED_PREVIEW_BYTES);
@@ -581,7 +609,13 @@ export async function readGitFileDiff(options: GitDiffQueryOptions): Promise<Git
   if (hasHead) {
     const diffRes = await runLocalGit(repoRoot, ['diff', '--no-color', 'HEAD', '--', relPath]);
     if (diffRes.code !== 0) {
-      throw new MediaError(500, `读取 Git Diff 失败: ${diffRes.stderr.trim() || `exit ${diffRes.code}`}`);
+      throw new MediaError(
+        500,
+        tr(
+          `Failed to read Git diff: ${diffRes.stderr.trim() || `exit ${diffRes.code}`}`,
+          `读取 Git Diff 失败: ${diffRes.stderr.trim() || `exit ${diffRes.code}`}`,
+        ),
+      );
     }
     rawDiff = diffRes.stdout;
   } else {

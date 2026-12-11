@@ -85,4 +85,7 @@ export interface AgentAdapter {
   /** Optional live-sync hooks invoked while >=1 client is actively viewing a session. */
   watchSession?(sessionId: string): void;
   unwatchSession?(sessionId: string): void;
+
+  /** Optional reconnect hook (e.g. re-establish SSH remote hosts or local server). */
+  reconnect?(remoteHost?: string): Promise<void>;
 }

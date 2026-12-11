@@ -34,6 +34,7 @@ export function detectSystemLocale(env: NodeJS.ProcessEnv = process.env): Bridge
 }
 
 let currentLocale: BridgeLocale = detectSystemLocale();
+let hasExplicitLocaleOverride = Boolean(parseLocaleTag(process.env.DESKPILOT_LANG));
 
 export function getBridgeLocale(): BridgeLocale {
   return currentLocale;
@@ -44,6 +45,20 @@ export function setBridgeLocale(locale: BridgeLocale): void {
 }
 
 export function applyBridgeLocaleOverride(raw?: string | null): BridgeLocale {
+  const parsed = parseLocaleTag(raw);
+  if (parsed) {
+    currentLocale = parsed;
+    hasExplicitLocaleOverride = true;
+  }
+  return currentLocale;
+}
+
+/**
+ * Syncs locale from an authenticated mobile/web client unless the operator
+ * explicitly pinned a language via `--lang` or `DESKPILOT_LANG`.
+ */
+export function syncClientLocale(raw?: string | null): BridgeLocale {
+  if (hasExplicitLocaleOverride) return currentLocale;
   const parsed = parseLocaleTag(raw);
   if (parsed) {
     currentLocale = parsed;

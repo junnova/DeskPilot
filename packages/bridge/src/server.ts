@@ -515,10 +515,28 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
     });
   });
 
+  wss.on('error', () => {
+    // Forwarded errors from httpServer (e.g. EADDRINUSE) are handled cleanly below
+  });
+
   await new Promise<void>((resolve, reject) => {
-    httpServer.once('error', reject);
+    const onError = (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRINUSE') {
+        reject(
+          new Error(
+            tr(
+              `Port ${config.port} is already in use. Another DeskPilot instance may be running — stop it with \`deskpilot daemon stop\` or pass \`--port <other-port>\`.`,
+              `端口 ${config.port} 已被占用，可能已有另一个 DeskPilot 实例在运行。可先执行 \`deskpilot daemon stop\` 停止后台服务，或改用 \`--port <其他端口>\`。`,
+            ),
+          ),
+        );
+        return;
+      }
+      reject(err);
+    };
+    httpServer.once('error', onError);
     httpServer.listen(config.port, '0.0.0.0', () => {
-      httpServer.off('error', reject);
+      httpServer.off('error', onError);
       resolve();
     });
   });

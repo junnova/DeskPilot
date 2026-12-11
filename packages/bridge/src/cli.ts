@@ -161,7 +161,7 @@ DeskPilot — 轻量本地 AI Agent 桥接服务 (Antigravity / Codex / Claude C
   --token <自定义Token>    指定固定访问令牌（默认自动生成并持久化在 ~/.deskpilot/config.json）
   --reset-token            重新生成新的访问令牌（旧令牌立即失效）
   --cwd <目录>             新建会话的默认工作目录（默认为当前终端所在目录）
-  --ssh-hosts <主机列表>   额外挂载的 SSH 远端主机（Codex & Antigravity 共用；默认自动发现已配 SSH）
+  --ssh-hosts <主机列表>   额外挂载的 SSH 远端主机（Codex / Antigravity / Claude 共用；默认自动发现已配 SSH）
   --providers <列表>       指定启用的适配器，逗号分隔（如 antigravity,codex,claude）
   --lang <en|zh>           指定终端与演示语言（默认自动跟随系统语言，也可用 DESKPILOT_LANG）
   --demo                   额外开启 Demo Sandbox 演示适配器（用于离线测试审批与流式输出）
@@ -189,7 +189,7 @@ Options:
   --token <token>          Set a custom access token (default: generated & saved in ~/.deskpilot/config.json)
   --reset-token            Rotate the access token (immediately invalidates the old one)
   --cwd <dir>              Default working directory for new sessions (default: current directory)
-  --ssh-hosts <hosts>      Extra SSH hosts to mount (comma-separated; Codex & Antigravity)
+  --ssh-hosts <hosts>      Extra SSH hosts to mount (comma-separated; Codex / Antigravity / Claude)
   --providers <list>       Adapters to enable, comma-separated (e.g. antigravity,codex,claude)
   --lang <en|zh>           CLI & demo language (auto-detected by default; or set DESKPILOT_LANG)
   --demo                   Enable the Demo Sandbox adapter to try DeskPilot without any agent CLI
@@ -271,7 +271,7 @@ async function main(): Promise<void> {
   if (enabled.has('antigravity'))
     adapters.push(new AntigravityAdapter({ extraSshHosts: cli.sshHosts }));
   if (enabled.has('codex')) adapters.push(new CodexAdapter({ extraSshHosts: cli.sshHosts }));
-  if (enabled.has('claude')) adapters.push(new ClaudeAdapter());
+  if (enabled.has('claude')) adapters.push(new ClaudeAdapter({ extraSshHosts: cli.sshHosts }));
   if (enabled.has('gemini')) adapters.push(new GeminiAdapter());
   if (enabled.has('demo')) adapters.push(new DemoAdapter());
 

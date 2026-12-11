@@ -15,6 +15,17 @@ export type ClientMessage =
       token: string;
       protocolVersion: number;
       clientName?: string;
+      locale?: 'en' | 'zh';
+    }
+  | {
+      type: 'client.locale';
+      locale: 'en' | 'zh';
+    }
+  | {
+      type: 'provider.reconnect';
+      requestId?: string;
+      provider: ProviderId;
+      remoteHost?: string;
     }
   | {
       type: 'ping';

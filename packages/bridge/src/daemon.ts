@@ -360,11 +360,16 @@ async function startBackgroundDaemon(passedArgs: string[]): Promise<void> {
   const existing = readPidInfo();
   if (existing && isProcessAlive(existing.pid)) {
     const info = await queryBridgeInfo(existing.port, cfg.token);
-    console.log(`DeskPilot 后台服务已在运行中 (PID=${existing.pid}, 端口=${existing.port})`);
+    console.log(
+      tr(
+        `DeskPilot background service is already running (PID=${existing.pid}, port=${existing.port})`,
+        `DeskPilot 后台服务已在运行中 (PID=${existing.pid}, 端口=${existing.port})`,
+      ),
+    );
     if (info.pairUrl) {
-      console.log(`  访问地址: ${info.pairUrl}`);
+      console.log(`  ${tr('Pair URL', '访问地址')}: ${info.pairUrl}`);
     }
-    console.log(`  日志文件: ${existing.logFile}`);
+    console.log(`  ${tr('Log file', '日志文件')}: ${existing.logFile}`);
     return;
   }
 
@@ -386,7 +391,7 @@ async function startBackgroundDaemon(passedArgs: string[]): Promise<void> {
   fs.closeSync(logFd);
 
   if (!child.pid) {
-    throw new Error('无法拉起 DeskPilot 后台进程');
+    throw new Error(tr('Failed to start DeskPilot background process', '无法拉起 DeskPilot 后台进程'));
   }
 
   const pidInfo: DaemonPidInfo = {
@@ -402,7 +407,12 @@ async function startBackgroundDaemon(passedArgs: string[]): Promise<void> {
   });
   child.unref();
 
-  console.log(`正在后台启动 DeskPilot Bridge (PID=${child.pid})...`);
+  console.log(
+    tr(
+      `Starting DeskPilot Bridge in background (PID=${child.pid})...`,
+      `正在后台启动 DeskPilot Bridge (PID=${child.pid})...`,
+    ),
+  );
   const waitTunnel = args.includes('--tunnel') || args.includes('--expose');
   const deadline = Date.now() + (waitTunnel ? 25_000 : 10_000);
   let lastInfo: { ok: boolean; hostName?: string; pairUrl?: string; networkMode?: string } = {
@@ -411,7 +421,12 @@ async function startBackgroundDaemon(passedArgs: string[]): Promise<void> {
 
   while (Date.now() < deadline) {
     if (!isProcessAlive(child.pid)) {
-      console.error('❌ DeskPilot 后台进程已提前退出，请查看日志：deskpilot daemon logs');
+      console.error(
+        tr(
+          '❌ DeskPilot background process exited early. Check logs with: deskpilot daemon logs',
+          '❌ DeskPilot 后台进程已提前退出，请查看日志：deskpilot daemon logs',
+        ),
+      );
       process.exitCode = 1;
       return;
     }
@@ -578,8 +593,15 @@ async function installAutostart(passedArgs: string[]): Promise<void> {
       ],
       { stdio: 'pipe', windowsHide: true },
     );
-    console.log(`✅ 已注册 Windows 登录自动启动任务 (${WINDOWS_TASK_NAME}，静默无窗口)`);
-    console.log(`  启动参数: ${args.length > 0 ? args.join(' ') : '(默认局域网模式)'}`);
+    console.log(
+      tr(
+        `✅ Registered Windows login autostart task (${WINDOWS_TASK_NAME}, silent)`,
+        `✅ 已注册 Windows 登录自动启动任务 (${WINDOWS_TASK_NAME}，静默无窗口)`,
+      ),
+    );
+    console.log(
+      `  ${tr('Args    ', '启动参数')}: ${args.length > 0 ? args.join(' ') : tr('(default LAN mode)', '(默认局域网模式)')}`,
+    );
     await startBackgroundDaemon(args);
     return;
   }
@@ -605,9 +627,16 @@ async function installAutostart(passedArgs: string[]): Promise<void> {
       // ignore if not loaded yet
     }
     execFileSync('launchctl', ['load', '-w', plistPath], { stdio: 'pipe' });
-    console.log(`✅ 已安装并启动 macOS LaunchAgent (${plistPath})`);
-    console.log(`  启动参数: ${args.length > 0 ? args.join(' ') : '(默认局域网模式)'}`);
-    console.log(`  日志文件: ${logFile}`);
+    console.log(
+      tr(
+        `✅ Installed and started macOS LaunchAgent (${plistPath})`,
+        `✅ 已安装并启动 macOS LaunchAgent (${plistPath})`,
+      ),
+    );
+    console.log(
+      `  ${tr('Args    ', '启动参数')}: ${args.length > 0 ? args.join(' ') : tr('(default LAN mode)', '(默认局域网模式)')}`,
+    );
+    console.log(`  ${tr('Log file', '日志文件')}: ${logFile}`);
     return;
   }
 
@@ -627,8 +656,13 @@ async function installAutostart(passedArgs: string[]): Promise<void> {
   );
   execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'pipe' });
   execFileSync('systemctl', ['--user', 'enable', '--now', LINUX_SERVICE_NAME], { stdio: 'pipe' });
-  console.log(`✅ 已安装并启动 Linux systemd 用户服务 (${servicePath})`);
-  console.log(`  日志文件: ${logFile}`);
+  console.log(
+    tr(
+      `✅ Installed and started Linux systemd user service (${servicePath})`,
+      `✅ 已安装并启动 Linux systemd 用户服务 (${servicePath})`,
+    ),
+  );
+  console.log(`  ${tr('Log file', '日志文件')}: ${logFile}`);
 }
 
 async function uninstallAutostart(): Promise<void> {
@@ -638,9 +672,19 @@ async function uninstallAutostart(): Promise<void> {
         stdio: 'ignore',
         windowsHide: true,
       });
-      console.log(`✅ 已移除 Windows 开机自启任务 (${WINDOWS_TASK_NAME})`);
+      console.log(
+        tr(
+          `✅ Removed Windows autostart task (${WINDOWS_TASK_NAME})`,
+          `✅ 已移除 Windows 开机自启任务 (${WINDOWS_TASK_NAME})`,
+        ),
+      );
     } catch {
-      console.log('未检测到已安装的 Windows 开机自启任务。');
+      console.log(
+        tr(
+          'No installed Windows autostart task found.',
+          '未检测到已安装的 Windows 开机自启任务。',
+        ),
+      );
     }
     await stopBackgroundDaemon();
     return;
@@ -655,9 +699,14 @@ async function uninstallAutostart(): Promise<void> {
         // ignore
       }
       fs.unlinkSync(plistPath);
-      console.log(`✅ 已卸载 macOS LaunchAgent (${plistPath})`);
+      console.log(
+        tr(
+          `✅ Uninstalled macOS LaunchAgent (${plistPath})`,
+          `✅ 已卸载 macOS LaunchAgent (${plistPath})`,
+        ),
+      );
     } else {
-      console.log('未检测到已安装的 macOS LaunchAgent。');
+      console.log(tr('No installed macOS LaunchAgent found.', '未检测到已安装的 macOS LaunchAgent。'));
     }
     await stopBackgroundDaemon();
     return;
@@ -678,9 +727,14 @@ async function uninstallAutostart(): Promise<void> {
     } catch {
       // ignore
     }
-    console.log(`✅ 已卸载 Linux systemd 服务 (${servicePath})`);
+    console.log(
+      tr(
+        `✅ Uninstalled Linux systemd service (${servicePath})`,
+        `✅ 已卸载 Linux systemd 服务 (${servicePath})`,
+      ),
+    );
   } else {
-    console.log('未检测到已安装的 systemd 服务。');
+    console.log(tr('No installed systemd service found.', '未检测到已安装的 systemd 服务。'));
   }
   await stopBackgroundDaemon();
 }

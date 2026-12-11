@@ -6,10 +6,12 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   Copy,
   FileDiff,
   FileText,
   Folder,
+  Gauge,
   GitBranch,
   Image as ImageIcon,
   Layers,
@@ -554,6 +556,45 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [messages.length, messages[messages.length - 1]?.content, pendingInteractions.length]);
 
   const isRunning = session.status === 'running';
+  const [liveNow, setLiveNow] = useState<number>(() => Date.now());
+  useEffect(() => {
+    if (!isRunning || !session.activeTurnStartedAt) return;
+    setLiveNow(Date.now());
+    const id = window.setInterval(() => setLiveNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isRunning, session.activeTurnStartedAt]);
+
+  const elapsedMs =
+    isRunning && session.activeTurnStartedAt
+      ? Math.max(0, liveNow - session.activeTurnStartedAt)
+      : session.lastTurnDurationMs;
+
+  const formatTurnDuration = (ms: number | undefined): string | null => {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return null;
+    const totalSec = Math.round(ms / 1000);
+    if (totalSec < 60) return `${totalSec}s`;
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  };
+
+  const formatCompactTokens = (n: number): string => {
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+    if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+    return String(n);
+  };
+
+  const turnDurationLabel = formatTurnDuration(elapsedMs);
+  const contextUsage = session.contextUsage;
+  const contextTone =
+    contextUsage?.percent !== undefined
+      ? contextUsage.percent >= 90
+        ? 'danger'
+        : contextUsage.percent >= 75
+          ? 'warn'
+          : 'normal'
+      : 'normal';
+
   const { modelLabel, effortLabel } = formatModelMeta(session.model, session.reasoningEffort);
   const [lightbox, setLightbox] = useState<{ src: string; alt?: string } | null>(null);
   const [filePreview, setFilePreview] = useState<{
@@ -802,6 +843,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             {(
                               [
                                 ['default', t('Default', '默认')],
+                                ['auto', t('Auto', '智能自动')],
                                 ['acceptEdits', t('Auto-Edit', '自动编辑')],
                                 ['plan', t('Plan Only', '仅规划')],
                               ] as Array<[ClaudePermissionMode, string]>
@@ -869,7 +911,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   )}
                   <div className="pref-row compact-pref-row">
                     <div className="pref-copy">
-                      <strong>{t('Auto-expand steps', '默认展开步骤')}</strong>
+                      <strong>{t('Auto-expand steps', '默认展开执行步骤')}</strong>
                       <span>{t('Show thinking & tool details', '显示思考与工具调用详情')}</span>
                     </div>
                     <button
@@ -884,6 +926,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       <span />
                     </button>
                   </div>
+                  {onForkSession && (session.provider === 'codex' || session.provider === 'claude') && (
+                    <button
+                      type="button"
+                      className="popover-action-btn"
+                      disabled={forking || isRunning}
+                      onClick={() => {
+                        setOptionsOpen(false);
+                        onForkSession();
+                      }}
+                    >
+                      <GitBranch size={13} />
+                      <span>
+                        {forking
+                          ? t('Forking session...', '正在创建分支...')
+                          : t('Fork this session', '从当前会话创建分支')}
+                      </span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -909,11 +969,56 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 {session.provider === 'claude' &&
                 session.permissionMode &&
                 session.permissionMode !== 'default'
-                  ? ` · ${session.permissionMode === 'plan' ? 'Plan' : 'AutoEdit'}`
+                  ? ` · ${
+                      session.permissionMode === 'plan'
+                        ? 'Plan'
+                        : session.permissionMode === 'auto'
+                          ? 'Auto'
+                          : 'AutoEdit'
+                    }`
                   : ''}
               </span>
               {canSwitchSessionSettings && <ChevronDown size={11} />}
             </button>
+          )}
+          {contextUsage && (
+            <span
+              className={`chat-metric-badge tone-${contextTone}`}
+              title={
+                contextUsage.contextWindow
+                  ? t(
+                      `Context: ${formatCompactTokens(contextUsage.usedTokens)} / ${formatCompactTokens(contextUsage.contextWindow)} tokens${contextUsage.totalTokens ? ` (total ${formatCompactTokens(contextUsage.totalTokens)})` : ''}`,
+                      `上下文：${formatCompactTokens(contextUsage.usedTokens)} / ${formatCompactTokens(contextUsage.contextWindow)} tokens${contextUsage.totalTokens ? `（累计 ${formatCompactTokens(contextUsage.totalTokens)}）` : ''}`,
+                    )
+                  : t(
+                      `Tokens used: ${formatCompactTokens(contextUsage.usedTokens)}`,
+                      `已用 Token：${formatCompactTokens(contextUsage.usedTokens)}`,
+                    )
+              }
+            >
+              <Gauge size={11} />
+              <span>
+                {contextUsage.percent !== undefined
+                  ? t(`Ctx ${contextUsage.percent}%`, `上下文 ${contextUsage.percent}%`)
+                  : t(
+                      `${formatCompactTokens(contextUsage.usedTokens)} tok`,
+                      `已用 ${formatCompactTokens(contextUsage.usedTokens)}`,
+                    )}
+              </span>
+            </span>
+          )}
+          {turnDurationLabel && (
+            <span
+              className={`chat-metric-badge ${isRunning ? 'tone-live' : 'tone-normal'}`}
+              title={
+                isRunning
+                  ? t('Elapsed time for current turn', '当前轮次已运行耗时')
+                  : t('Last turn duration', '上一轮执行耗时')
+              }
+            >
+              <Clock size={11} />
+              <span>{turnDurationLabel}</span>
+            </span>
           )}
           <span className="chat-header-cwd" title={session.cwd}>
             <Folder size={12} />

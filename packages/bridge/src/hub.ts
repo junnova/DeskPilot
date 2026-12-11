@@ -10,6 +10,7 @@ import type {
 } from '@deskpilot/protocol';
 import type { AdapterEvents, AgentAdapter } from './adapters/types.js';
 import { timingSafeTokenEqual as constantTimeTokenEqual } from './security.js';
+import { syncClientLocale, tr } from './i18n.js';
 
 const PROTOCOL_VERSION = 1 as const;
 
@@ -268,6 +269,9 @@ export class SessionHub {
       }
 
       client.authenticated = true;
+      if (msg.locale) {
+        syncClientLocale(msg.locale);
+      }
       client.send({
         type: 'welcome',
         protocolVersion: PROTOCOL_VERSION,
@@ -291,6 +295,34 @@ export class SessionHub {
 
     try {
       switch (msg.type) {
+        case 'client.locale': {
+          syncClientLocale(msg.locale);
+          this.broadcast({
+            type: 'providers.updated',
+            providers: this.getProviderStatuses(),
+          });
+          break;
+        }
+        case 'provider.reconnect': {
+          const adapter = this.adapters.get(msg.provider);
+          if (!adapter) {
+            throw new Error(`Provider "${msg.provider}" is not registered.`);
+          }
+          if (adapter.reconnect) {
+            await adapter.reconnect(msg.remoteHost?.trim() || undefined);
+          }
+          this.broadcast({
+            type: 'providers.updated',
+            providers: this.getProviderStatuses(),
+          });
+          void this.syncSessionListIfChanged(true);
+          client.send({
+            type: 'ack',
+            requestId: msg.requestId,
+            ok: true,
+          });
+          break;
+        }
         case 'providers.list': {
           client.send({
             type: 'providers.updated',
@@ -378,7 +410,12 @@ export class SessionHub {
         case 'session.update': {
           const adapter = this.requireAdapter(msg.provider);
           if (!adapter.updateSessionSettings) {
-            throw new Error(`Provider "${msg.provider}" 不支持会中切换模型或模式配置。`);
+            throw new Error(
+              tr(
+                `Provider "${msg.provider}" does not support switching models or permission modes mid-session.`,
+                `Provider "${msg.provider}" 不支持会中切换模型或模式配置。`,
+              ),
+            );
           }
           const session = await adapter.updateSessionSettings(msg.sessionId, {
             model: msg.model,
@@ -455,12 +492,12 @@ export class SessionHub {
     return false;
   }
 
-  private async syncSessionListIfChanged(): Promise<void> {
+  private async syncSessionListIfChanged(forceRemote = false): Promise<void> {
     if (this.syncInFlight || !this.hasAuthenticatedClients()) return;
     this.syncInFlight = true;
     try {
       const sessions = await this.listAllSessions(undefined, this.lastListLimit, {
-        forceRemote: false,
+        forceRemote,
       });
       const fingerprint = computeSessionListFingerprint(sessions);
       if (fingerprint === this.lastListFingerprint) return;

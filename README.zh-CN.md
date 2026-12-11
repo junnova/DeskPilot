@@ -2,6 +2,7 @@
 
 [English](./README.md) | **简体中文**
 
+[![CI](https://github.com/junnova/DeskPilot/actions/workflows/ci.yml/badge.svg)](https://github.com/junnova/DeskPilot/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/deskpilot-cli?color=0ea5e9&label=npm)](https://www.npmjs.com/package/deskpilot-cli)
 [![npm downloads](https://img.shields.io/npm/dm/deskpilot-cli?color=10b981&label=downloads)](https://www.npmjs.com/package/deskpilot-cli)
 [![license](https://img.shields.io/github/license/junnova/DeskPilot?color=6366f1)](https://github.com/junnova/DeskPilot/blob/main/LICENSE)
@@ -24,7 +25,7 @@
 ## 核心亮点
 
 - **一码直连，零装包**：终端扫码即开移动端 PWA（支持添加到主屏幕，内置中英双语自动适配），自动持久化令牌，下次秒连。
-- **多 Agent & SSH 聚合**：统一管理本机与免密 SSH 主机上的 **Antigravity**、**Codex**、**Claude Code**，支持状态筛选、置顶与**会中动态切换模型 / 推理等级 / Claude 权限模式**。
+- **多 Agent & SSH 聚合**：统一管理本机与免密 SSH 主机上的 **Antigravity**、**Codex** 与 **Claude Code**，支持状态筛选、置顶、交互式审批与**会中动态切换模型 / 推理等级 / Claude 权限模式**。
 - **可视化 Diff 与 Git Review**：审批卡片和工具步骤直接渲染红删绿增 Diff；顶栏一键打开只读 **「Git 改动」抽屉** 随时审查改动。
 - **图文、文件与快捷输入**：支持手机发图/发文件（不污染 `git status`）、Markdown/日志只读预览、按会话草稿隔离、⚡ 快捷 Prompt 胶囊与系统/云端语音输入。
 - **离屏推送直达**：支持 **Bark / ntfy / 飞书 / Telegram / Webhook** 推送，附带 15 分钟单次有效跳转票据，飞书内置浏览器也能免输令牌一键直达会话。
@@ -53,7 +54,7 @@
 | :--- | :--- | :--- |
 | **Antigravity (`agy`)** | 参考 [官方文档](https://antigravity.google/docs/cli/reference) 安装并登录，`agy --version` | 桌面端可看历史；手机发消息需安装 `agy` CLI |
 | **Codex (`codex`)** | `npm install -g @openai/codex` 并运行 `codex` 登录 | 双向同步线程，支持命令/文件 Diff 审批 |
-| **Claude Code (`claude`)** | `npm install -g @anthropic-ai/claude-code` 并运行 `claude` 登录 | 双向同步会话，支持权限模式切换 |
+| **Claude Code (`claude`)** | `npm install -g @anthropic-ai/claude-code` 并运行 `claude` 登录 | 本机/SSH 双向同步，支持命令/Diff 逐条审批、`AskUserQuestion` 交互与权限模式切换 |
 
 ### 2. 安装并启动
 

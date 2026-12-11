@@ -3,6 +3,7 @@ import WebSocket from 'ws';
 import { PROTOCOL_VERSION, type ServerMessage } from '@deskpilot/protocol';
 import { DemoAdapter } from '../adapters/demo.js';
 import { SessionHub } from '../hub.js';
+import { detectSystemLocale, getBridgeLocale, setBridgeLocale } from '../i18n.js';
 import { startBridgeServer, type BridgeServerHandle } from '../server.js';
 
 let serverHandle: BridgeServerHandle | null = null;
@@ -280,6 +281,35 @@ describe('Bridge server & SessionHub E2E', () => {
     expect(created.type === 'session.created' && created.session.id).toBe(
       'forked-demo-welcome-session',
     );
+
+    // provider.reconnect delegates to adapter.reconnect and broadcasts providers.updated
+    let reconnectedHost: string | undefined;
+    demo.reconnect = async (remoteHost?: string) => {
+      reconnectedHost = remoteHost;
+    };
+    const ackPromise = waitForMessage(ws, (m) => m.type === 'ack' && m.requestId === 'reconn-1');
+    ws.send(
+      JSON.stringify({
+        type: 'provider.reconnect',
+        requestId: 'reconn-1',
+        provider: 'demo',
+        remoteHost: 'gpu-box',
+      }),
+    );
+    const ack = await ackPromise;
+    expect(ack.type === 'ack' && ack.ok).toBe(true);
+    expect(reconnectedHost).toBe('gpu-box');
+
+    // client.locale updates bridge locale cleanly
+    const prevLocale = getBridgeLocale();
+    try {
+      ws.send(JSON.stringify({ type: 'client.locale', locale: 'en' }));
+      await new Promise((r) => setTimeout(r, 40));
+      expect(getBridgeLocale()).toBe('en');
+    } finally {
+      setBridgeLocale(prevLocale || detectSystemLocale());
+    }
+
     ws.close();
   });
 });

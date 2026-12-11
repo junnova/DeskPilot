@@ -10,13 +10,16 @@ import type {
   InteractionRequest,
   MessageAttachment,
   ProviderModelOption,
+  ProviderSshHostStatus,
   ProviderStatus,
+  SessionContextUsage,
   SessionStatus,
   SessionSummary,
   ToolFileChange,
   UserInputQuestion,
 } from '@deskpilot/protocol';
 import type { AdapterEvents, AdapterSessionHistory, AgentAdapter } from './types.js';
+import { tr } from '../i18n.js';
 import {
   buildPromptWithAttachments,
   extractDeskPilotAttachmentsFromText,
@@ -64,6 +67,7 @@ interface CodexThreadRaw {
   preview?: string;
   name?: string | null;
   cwd?: string;
+  path?: string | null;
   model?: string | null;
   reasoningEffort?: string | null;
   createdAt?: number;
@@ -87,8 +91,116 @@ interface CodexTurnRaw {
   status?: string;
   startedAt?: number | null;
   completedAt?: number | null;
+  durationMs?: number | null;
   error?: { message?: string } | null;
   items?: CodexItemRaw[];
+}
+
+interface CodexTokenUsageBreakdownRaw {
+  totalTokens?: number;
+  inputTokens?: number;
+  cachedInputTokens?: number;
+  cacheWriteInputTokens?: number;
+  outputTokens?: number;
+  reasoningOutputTokens?: number;
+}
+
+interface CodexThreadTokenUsageRaw {
+  total?: CodexTokenUsageBreakdownRaw;
+  last?: CodexTokenUsageBreakdownRaw;
+  modelContextWindow?: number | null;
+}
+
+export function parseCodexTokenUsage(raw: unknown): SessionContextUsage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const usage = raw as CodexThreadTokenUsageRaw;
+  const lastTotal = typeof usage.last?.totalTokens === 'number' ? usage.last.totalTokens : undefined;
+  const cumulativeTotal =
+    typeof usage.total?.totalTokens === 'number' ? usage.total.totalTokens : undefined;
+  const usedTokens = lastTotal ?? cumulativeTotal;
+  if (typeof usedTokens !== 'number' || !Number.isFinite(usedTokens) || usedTokens < 0) {
+    return undefined;
+  }
+  const contextWindow =
+    typeof usage.modelContextWindow === 'number' && usage.modelContextWindow > 0
+      ? usage.modelContextWindow
+      : undefined;
+  const percent =
+    contextWindow !== undefined
+      ? Math.min(100, Math.max(0, Math.round((usedTokens / contextWindow) * 100)))
+      : undefined;
+  return {
+    usedTokens,
+    contextWindow,
+    totalTokens: cumulativeTotal,
+    percent,
+  };
+}
+
+/**
+ * Reads the latest `token_count` event from the tail of a local Codex rollout JSONL file
+ * so historical and Desktop-owned threads immediately show context usage before a new turn runs.
+ */
+export function readCodexRolloutTokenUsage(filePath?: string | null): SessionContextUsage | undefined {
+  if (!filePath) return undefined;
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size === 0) return undefined;
+    const readSize = Math.min(stat.size, 256 * 1024);
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.alloc(readSize);
+      const bytesRead = fs.readSync(fd, buf, 0, readSize, stat.size - readSize);
+      const lines = buf.subarray(0, bytesRead).toString('utf8').split(/\r?\n/);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i];
+        if (!line || !line.includes('token_count')) continue;
+        try {
+          const obj = JSON.parse(line) as {
+            payload?: {
+              type?: string;
+              info?: {
+                last_token_usage?: { total_tokens?: number };
+                total_token_usage?: { total_tokens?: number };
+                model_context_window?: number | null;
+              };
+            };
+          };
+          const info = obj.payload?.info;
+          if (!info) continue;
+          const usedTokens =
+            typeof info.last_token_usage?.total_tokens === 'number'
+              ? info.last_token_usage.total_tokens
+              : typeof info.total_token_usage?.total_tokens === 'number'
+                ? info.total_token_usage.total_tokens
+                : undefined;
+          if (typeof usedTokens !== 'number' || !Number.isFinite(usedTokens) || usedTokens < 0) {
+            continue;
+          }
+          const contextWindow =
+            typeof info.model_context_window === 'number' && info.model_context_window > 0
+              ? info.model_context_window
+              : undefined;
+          const totalTokens =
+            typeof info.total_token_usage?.total_tokens === 'number'
+              ? info.total_token_usage.total_tokens
+              : undefined;
+          const percent =
+            contextWindow !== undefined
+              ? Math.min(100, Math.max(0, Math.round((usedTokens / contextWindow) * 100)))
+              : undefined;
+          return { usedTokens, contextWindow, totalTokens, percent };
+        } catch {
+          // ignore malformed partial first line
+        }
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    // ignore missing/unreadable rollout path
+  }
+  return undefined;
 }
 
 interface CodexItemRaw {
@@ -222,6 +334,9 @@ export class CodexEndpoint {
   private readonly recentFileChangesByItem = new Map<string, ToolFileChange[]>();
   private readonly recentFileChangesByThread = new Map<string, ToolFileChange[]>();
   private readonly activeTurns = new Map<string, string>();
+  private readonly activeTurnStartedAt = new Map<string, number>();
+  private readonly lastTurnDurationMs = new Map<string, number>();
+  private readonly contextUsageByThread = new Map<string, SessionContextUsage>();
   private readonly pendingInteractions = new Map<string, PendingCodexInteraction>();
   private readonly watchers = new Map<string, CodexWatcherState>();
   private models: ProviderModelOption[] = [];
@@ -272,6 +387,31 @@ export class CodexEndpoint {
       this.startPromise = null;
     });
     return this.startPromise;
+  }
+
+  async forceReconnect(): Promise<void> {
+    if (this.disposed) return;
+    if (this.proc) {
+      const old = this.proc;
+      this.closingProcs.add(old);
+      this.proc = null;
+      this.connected = false;
+      this.resumedThreads.clear();
+      this.threadsHoldingLock.clear();
+      try {
+        old.stdin?.end();
+      } catch {
+        // ignore
+      }
+      try {
+        old.kill();
+      } catch {
+        // ignore
+      }
+    }
+    this.connected = false;
+    this.lastError = undefined;
+    await this.ensureStarted();
   }
 
   async dispose(): Promise<void> {
@@ -347,6 +487,12 @@ export class CodexEndpoint {
     })) as { thread: CodexThreadRaw };
 
     const thread = res.thread;
+    if (!this.remoteHost && thread.path) {
+      const diskUsage = readCodexRolloutTokenUsage(thread.path);
+      if (diskUsage) {
+        this.contextUsageByThread.set(rawThreadId, diskUsage);
+      }
+    }
     const summary = this.upsertThreadSummary(thread);
     const publicId = summary.id;
     const messages: ChatMessage[] = [];
@@ -358,7 +504,26 @@ export class CodexEndpoint {
         // Do NOT add external desktop-owned turns to `this.activeTurns`,
         // otherwise `pollWatchedThread` would stop polling and freeze on "running".
         summary.activeTurnId = turn.id;
+        const startedMs =
+          typeof turn.startedAt === 'number' && turn.startedAt > 0
+            ? turn.startedAt * 1000
+            : this.activeTurnStartedAt.get(rawThreadId) || Date.now();
+        this.activeTurnStartedAt.set(rawThreadId, startedMs);
+        summary.activeTurnStartedAt = startedMs;
         summary.status = this.hasPendingApproval(rawThreadId) ? 'waiting_approval' : 'running';
+      } else {
+        const dur =
+          typeof turn.durationMs === 'number' && turn.durationMs >= 0
+            ? turn.durationMs
+            : typeof turn.startedAt === 'number' &&
+                typeof turn.completedAt === 'number' &&
+                turn.completedAt >= turn.startedAt
+              ? (turn.completedAt - turn.startedAt) * 1000
+              : undefined;
+        if (dur !== undefined) {
+          this.lastTurnDurationMs.set(rawThreadId, dur);
+          summary.lastTurnDurationMs = dur;
+        }
       }
       for (const item of turn.items || []) {
         const msg = this.mapThreadItemToMessage(publicId, turn.id, item);
@@ -368,6 +533,8 @@ export class CodexEndpoint {
 
     if (!hasInProgressTurn && !this.activeTurns.has(rawThreadId) && !this.hasPendingApproval(rawThreadId)) {
       summary.activeTurnId = undefined;
+      summary.activeTurnStartedAt = undefined;
+      this.activeTurnStartedAt.delete(rawThreadId);
       if (summary.status === 'running') {
         summary.status = 'idle';
       }
@@ -628,7 +795,10 @@ export class CodexEndpoint {
       }
     } catch (err) {
       if (!this.disposed) {
-        this.lastError = `codex (${this.key}) 释放锁后重连失败: ${err instanceof Error ? err.message : String(err)}`;
+        this.lastError = tr(
+          `codex (${this.key}) failed to reconnect after releasing lock: ${err instanceof Error ? err.message : String(err)}`,
+          `codex (${this.key}) 释放锁后重连失败: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
     } finally {
       this.recycling = false;
@@ -687,7 +857,7 @@ export class CodexEndpoint {
       : {
           id: encodeCodexSessionId(this.remoteHost, rawThreadId),
           provider: 'codex',
-          title: 'Codex 会话',
+          title: tr('Codex Session', 'Codex 会话'),
           cwd: process.cwd(),
           remoteHost: this.remoteHost,
           status: 'idle',
@@ -766,7 +936,7 @@ export class CodexEndpoint {
         this.activeTurns.set(rawThreadId, res.turn.id);
       }
 
-      const titleFallback = prompt.trim() || validAttachments[0]?.name || '附件消息';
+      const titleFallback = prompt.trim() || validAttachments[0]?.name || tr('Attachment message', '附件消息');
       const existing = this.sessions.get(rawThreadId);
       if (existing) {
         const updated: SessionSummary = {
@@ -775,7 +945,7 @@ export class CodexEndpoint {
           activeTurnId: res?.turn?.id || existing.activeTurnId,
           updatedAt: Date.now(),
           title:
-            existing.title === '新会话' || !existing.title
+            existing.title === '新会话' || existing.title === 'New Session' || !existing.title
               ? titleFallback.slice(0, 60)
               : existing.title,
         };
@@ -966,7 +1136,10 @@ export class CodexEndpoint {
       }
       this.pendingRpc.clear();
       if (wasConnected && !this.disposed) {
-        this.lastError = `codex (${this.key}) 已断开 (code=${code})，下次操作将自动重连`;
+        this.lastError = tr(
+          `codex (${this.key}) disconnected (code=${code}); will reconnect on next action`,
+          `codex (${this.key}) 已断开 (code=${code})，下次操作将自动重连`,
+        );
       }
     });
 
@@ -1090,8 +1263,10 @@ export class CodexEndpoint {
         provider: 'codex',
         turnId,
         kind: 'command_approval',
-        title: this.remoteHost ? `请求在 SSH (${this.remoteHost}) 执行命令` : '请求执行终端命令',
-        description: reason || 'Codex 请求执行命令',
+        title: this.remoteHost
+          ? tr(`Command approval on SSH (${this.remoteHost})`, `请求在 SSH (${this.remoteHost}) 执行命令`)
+          : tr('Command Execution Approval', '请求执行终端命令'),
+        description: reason || tr('Codex wants to run a shell command', 'Codex 请求执行命令'),
         command,
         cwd,
         reason,
@@ -1129,8 +1304,14 @@ export class CodexEndpoint {
         provider: 'codex',
         turnId,
         kind: 'file_approval',
-        title: this.remoteHost ? `请求在 SSH (${this.remoteHost}) 修改文件` : '请求修改文件',
-        description: reason || (grantRoot ? `请求写入目录：${grantRoot}` : 'Codex 请求应用文件修改'),
+        title: this.remoteHost
+          ? tr(`File edit approval on SSH (${this.remoteHost})`, `请求在 SSH (${this.remoteHost}) 修改文件`)
+          : tr('File Change Approval', '请求修改文件'),
+        description:
+          reason ||
+          (grantRoot
+            ? tr(`Requesting write access to: ${grantRoot}`, `请求写入目录：${grantRoot}`)
+            : tr('Codex wants to apply file changes', 'Codex 请求应用文件修改')),
         cwd: grantRoot,
         reason,
         files,
@@ -1153,7 +1334,7 @@ export class CodexEndpoint {
         : [];
       const questions: UserInputQuestion[] = rawQuestions.map((q) => ({
         id: q.id,
-        header: q.header || '提问',
+        header: q.header || tr('Question', '提问'),
         question: q.question,
         isOther: q.isOther,
         isSecret: q.isSecret,
@@ -1165,7 +1346,7 @@ export class CodexEndpoint {
         provider: 'codex',
         turnId,
         kind: 'user_input',
-        title: questions[0]?.header || '等待你的回答',
+        title: questions[0]?.header || tr('Waiting for your answer', '等待你的回答'),
         description: questions[0]?.question,
         questions,
         createdAt: Date.now(),
@@ -1189,12 +1370,12 @@ export class CodexEndpoint {
     this.pendingInteractions.set(interaction.id, { requestId, method, interaction });
     this.events?.onInteractionRequested(interaction);
     this.refreshSessionStatus(rawThreadId);
-    const sessionTitle = this.sessions.get(rawThreadId)?.title || 'Codex 会话';
+    const sessionTitle = this.sessions.get(rawThreadId)?.title || tr('Codex Session', 'Codex 会话');
     this.events?.onNotification(
       'interaction_required',
       'codex',
       interaction.sessionId,
-      `需要确认：${sessionTitle}`,
+      tr(`Approval needed: ${sessionTitle}`, `需要确认：${sessionTitle}`),
       interaction.command || interaction.description || interaction.title,
     );
   }
@@ -1257,12 +1438,34 @@ export class CodexEndpoint {
         }
         break;
       }
+      case 'thread/tokenUsage/updated': {
+        const rawThreadId = String(p.threadId || '');
+        const usage = parseCodexTokenUsage(p.tokenUsage);
+        if (rawThreadId && usage) {
+          this.contextUsageByThread.set(rawThreadId, usage);
+          const existing = this.sessions.get(rawThreadId);
+          if (existing) {
+            const updated: SessionSummary = {
+              ...existing,
+              contextUsage: usage,
+            };
+            this.sessions.set(rawThreadId, updated);
+            this.events?.onSessionUpdated(updated);
+          }
+        }
+        break;
+      }
       case 'turn/started': {
         const rawThreadId = String(p.threadId || '');
         const turn = p.turn as CodexTurnRaw | undefined;
         if (turn?.id) {
           this.activeTurns.set(rawThreadId, turn.id);
         }
+        const startedMs =
+          typeof turn?.startedAt === 'number' && turn.startedAt > 0
+            ? turn.startedAt * 1000
+            : Date.now();
+        this.activeTurnStartedAt.set(rawThreadId, startedMs);
         this.refreshSessionStatus(rawThreadId, 'running', turn?.id);
         break;
       }
@@ -1271,25 +1474,40 @@ export class CodexEndpoint {
         const publicSessionId = encodeCodexSessionId(this.remoteHost, rawThreadId);
         const turn = p.turn as CodexTurnRaw | undefined;
         this.activeTurns.delete(rawThreadId);
+        const prevStart = this.activeTurnStartedAt.get(rawThreadId);
+        this.activeTurnStartedAt.delete(rawThreadId);
+        const durMs =
+          typeof turn?.durationMs === 'number' && turn.durationMs >= 0
+            ? turn.durationMs
+            : typeof turn?.startedAt === 'number' &&
+                typeof turn?.completedAt === 'number' &&
+                turn.completedAt >= turn.startedAt
+              ? (turn.completedAt - turn.startedAt) * 1000
+              : prevStart
+                ? Math.max(0, Date.now() - prevStart)
+                : undefined;
+        if (durMs !== undefined) {
+          this.lastTurnDurationMs.set(rawThreadId, durMs);
+        }
         const failed = turn?.status === 'failed';
         const interrupted = turn?.status === 'interrupted';
         this.refreshSessionStatus(rawThreadId, failed ? 'error' : 'idle', undefined);
-        const title = this.sessions.get(rawThreadId)?.title || 'Codex 任务';
+        const title = this.sessions.get(rawThreadId)?.title || tr('Codex Task', 'Codex 任务');
         if (failed) {
           this.events?.onNotification(
             'turn_failed',
             'codex',
             publicSessionId,
-            `任务失败：${title}`,
-            turn?.error?.message || 'Codex 执行出错',
+            tr(`Task failed: ${title}`, `任务失败：${title}`),
+            turn?.error?.message || tr('Codex execution failed', 'Codex 执行出错'),
           );
         } else if (!interrupted) {
           this.events?.onNotification(
             'turn_completed',
             'codex',
             publicSessionId,
-            `任务完成：${title}`,
-            'Codex 已完成当前回复',
+            tr(`Task completed: ${title}`, `任务完成：${title}`),
+            tr('Codex finished replying', 'Codex 已完成当前回复'),
           );
         }
         this.scheduleThreadLockRelease(rawThreadId);
@@ -1381,14 +1599,17 @@ export class CodexEndpoint {
     const createdAt = t.createdAt ? t.createdAt * 1000 : prev?.createdAt || Date.now();
     const updatedAt = t.updatedAt ? t.updatedAt * 1000 : prev?.updatedAt || createdAt;
     const rawTitle =
-      t.name || (t.preview ? cleanCodexUserPrompt(t.preview) : '') || prev?.title || '新会话';
+      t.name ||
+      (t.preview ? cleanCodexUserPrompt(t.preview) : '') ||
+      prev?.title ||
+      tr('New Session', '新会话');
     const title = rawTitle.replace(/\s+/g, ' ').trim().slice(0, 80);
     const pendingCount = this.getPendingInteractionsForThread(t.id).length;
 
     const summary: SessionSummary = {
       id: encodeCodexSessionId(this.remoteHost, t.id),
       provider: 'codex',
-      title: title || '新会话',
+      title: title || tr('New Session', '新会话'),
       cwd: t.cwd || prev?.cwd || (this.remoteHost ? '~' : process.cwd()),
       remoteHost: this.remoteHost,
       status: this.mapThreadStatus(t.status, t.id),
@@ -1397,6 +1618,9 @@ export class CodexEndpoint {
       model: this.preferredModel.get(t.id) || t.model || prev?.model,
       reasoningEffort: this.preferredEffort.get(t.id) || t.reasoningEffort || prev?.reasoningEffort,
       activeTurnId: this.activeTurns.get(t.id) || prev?.activeTurnId,
+      activeTurnStartedAt: this.activeTurnStartedAt.get(t.id) ?? prev?.activeTurnStartedAt,
+      lastTurnDurationMs: this.lastTurnDurationMs.get(t.id) ?? prev?.lastTurnDurationMs,
+      contextUsage: this.contextUsageByThread.get(t.id) ?? prev?.contextUsage,
       pendingInteractionCount: pendingCount,
       preview: t.preview || prev?.preview,
     };
@@ -1444,7 +1668,13 @@ export class CodexEndpoint {
     const updated: SessionSummary = {
       ...existing,
       status,
-      activeTurnId: explicitStatus === 'idle' ? undefined : (activeTurnId ?? existing.activeTurnId),
+      activeTurnId: explicitStatus === 'idle' || explicitStatus === 'error' ? undefined : (activeTurnId ?? existing.activeTurnId),
+      activeTurnStartedAt:
+        explicitStatus === 'idle' || explicitStatus === 'error'
+          ? undefined
+          : (this.activeTurnStartedAt.get(rawThreadId) ?? existing.activeTurnStartedAt),
+      lastTurnDurationMs: this.lastTurnDurationMs.get(rawThreadId) ?? existing.lastTurnDurationMs,
+      contextUsage: this.contextUsageByThread.get(rawThreadId) ?? existing.contextUsage,
       pendingInteractionCount: pending.length,
       updatedAt: Date.now(),
     };
@@ -1651,6 +1881,7 @@ export class CodexAdapter implements AgentAdapter {
   private localVersion?: string;
   private localEndpoint: CodexEndpoint | null = null;
   private readonly sshEndpoints = new Map<string, CodexEndpoint>();
+  private readonly sshHostSpecs = new Map<string, CodexSshHostSpec>();
   private events: AdapterEvents | null = null;
   private reason?: string;
 
@@ -1687,6 +1918,7 @@ export class CodexAdapter implements AgentAdapter {
       const sshHosts = discoverCodexSshHosts(this.extraSshHosts);
       if (sshBin && sshHosts.length > 0) {
         for (const host of sshHosts) {
+          this.sshHostSpecs.set(host.alias, host);
           const endpoint = new CodexEndpoint({
             remoteHost: host.alias,
             spawnFactory: () => {
@@ -1712,7 +1944,10 @@ export class CodexAdapter implements AgentAdapter {
           startTasks.push(
             endpoint.ensureStarted().catch((err) => {
               console.warn(
-                `[deskpilot] Codex SSH (${host.alias}) 暂未连上: ${err instanceof Error ? err.message : String(err)}`,
+                tr(
+                  `[deskpilot] Codex SSH (${host.alias}) not connected yet: ${err instanceof Error ? err.message : String(err)}`,
+                  `[deskpilot] Codex SSH (${host.alias}) 暂未连上: ${err instanceof Error ? err.message : String(err)}`,
+                ),
               );
             }),
           );
@@ -1721,7 +1956,10 @@ export class CodexAdapter implements AgentAdapter {
     }
 
     if (!this.localEndpoint && this.sshEndpoints.size === 0) {
-      this.reason = '未检测到本机 codex CLI，也未配置 Codex SSH 远端主机';
+      this.reason = tr(
+        'Codex CLI not detected locally, and no Codex SSH remote hosts configured.',
+        '未检测到本机 codex CLI，也未配置 Codex SSH 远端主机',
+      );
       return;
     }
 
@@ -1749,7 +1987,7 @@ export class CodexAdapter implements AgentAdapter {
       const sshNote = `SSH: ${connectedSsh.join(', ')}`;
       versionStr = versionStr ? `${versionStr} · ${sshNote}` : sshNote;
     } else if (this.sshEndpoints.size > 0 && localConnected) {
-      versionStr = `${versionStr || 'local'} · SSH 待连 (${this.sshEndpoints.size})`;
+      versionStr = `${versionStr || 'local'} · ${tr(`SSH pending (${this.sshEndpoints.size})`, `SSH 待连 (${this.sshEndpoints.size})`)}`;
     }
 
     const models =
@@ -1758,14 +1996,35 @@ export class CodexAdapter implements AgentAdapter {
         : Array.from(this.sshEndpoints.values()).find((ep) => ep.availableModels.length > 0)
             ?.availableModels;
 
+    const sshHosts: ProviderSshHostStatus[] = Array.from(this.sshEndpoints.entries()).map(
+      ([alias, ep]) => {
+        const spec = this.sshHostSpecs.get(alias);
+        return {
+          alias,
+          displayName: spec?.displayName || alias,
+          connected: ep.isConnected,
+          writable: true,
+          reason: ep.isConnected ? undefined : ep.errorReason,
+        };
+      },
+    );
+
     return {
       id: this.id,
       displayName: this.displayName,
       available,
       connected,
       version: versionStr || undefined,
-      reason: connected ? undefined : this.reason || this.localEndpoint?.errorReason,
+      reason: connected
+        ? undefined
+        : !available
+          ? tr(
+              'Codex CLI not detected locally, and no Codex SSH remote hosts configured.',
+              '未检测到本机 codex CLI，也未配置 Codex SSH 远端主机',
+            )
+          : this.reason || this.localEndpoint?.errorReason,
       models,
+      sshHosts: sshHosts.length > 0 ? sshHosts : undefined,
       capabilities: {
         streaming: true,
         approvals: true,
@@ -1775,6 +2034,40 @@ export class CodexAdapter implements AgentAdapter {
         resumeSession: true,
       },
     };
+  }
+
+  async reconnect(remoteHost?: string): Promise<void> {
+    if (remoteHost) {
+      const ep = this.sshEndpoints.get(remoteHost);
+      if (!ep) {
+        throw new Error(
+          tr(
+            `SSH Codex host "${remoteHost}" is not configured.`,
+            `未配置 SSH Codex 主机 "${remoteHost}"。`,
+          ),
+        );
+      }
+      await ep.forceReconnect();
+      this.events?.onStatusChange(this.getStatus());
+      return;
+    }
+
+    const tasks: Promise<void>[] = [];
+    if (this.localEndpoint && !this.localEndpoint.isConnected) {
+      tasks.push(this.localEndpoint.forceReconnect().catch(() => {}));
+    }
+    for (const ep of this.sshEndpoints.values()) {
+      if (!ep.isConnected) {
+        tasks.push(ep.forceReconnect().catch(() => {}));
+      }
+    }
+    if (tasks.length === 0) {
+      for (const ep of this.sshEndpoints.values()) {
+        tasks.push(ep.forceReconnect().catch(() => {}));
+      }
+    }
+    await Promise.allSettled(tasks);
+    this.events?.onStatusChange(this.getStatus());
   }
 
   async listSessions(limit = 100): Promise<SessionSummary[]> {
@@ -1811,7 +2104,12 @@ export class CodexAdapter implements AgentAdapter {
     if (options.remoteHost) {
       const sshEp = this.sshEndpoints.get(options.remoteHost);
       if (!sshEp) {
-        throw new Error(`未找到 SSH 主机 "${options.remoteHost}" 的 Codex 连接。`);
+        throw new Error(
+          tr(
+            `No Codex SSH connection found for host "${options.remoteHost}".`,
+            `未找到 SSH 主机 "${options.remoteHost}" 的 Codex 连接。`,
+          ),
+        );
       }
       return sshEp.createSession(options);
     }
@@ -1892,12 +2190,19 @@ export class CodexAdapter implements AgentAdapter {
     if (remoteHost) {
       const ep = this.sshEndpoints.get(remoteHost);
       if (!ep) {
-        throw new Error(`SSH Codex 主机 "${remoteHost}" 当前不可用`);
+        throw new Error(
+          tr(
+            `SSH Codex host "${remoteHost}" is currently unavailable.`,
+            `SSH Codex 主机 "${remoteHost}" 当前不可用`,
+          ),
+        );
       }
       return { endpoint: ep, rawThreadId };
     }
     if (!this.localEndpoint) {
-      throw new Error('本机 Codex CLI 未安装或不可用');
+      throw new Error(
+        tr('Local Codex CLI is not installed or unavailable.', '本机 Codex CLI 未安装或不可用'),
+      );
     }
     return { endpoint: this.localEndpoint, rawThreadId };
   }

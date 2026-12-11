@@ -335,7 +335,12 @@ export async function startTunnel(
     });
 
     if (order.length === 0) {
-      throw new TunnelStartError('未检测到可用的隧道工具（cloudflared / ssh / ngrok）', {
+      throw new TunnelStartError(
+        tr(
+          'No tunnel tool detected (cloudflared / ssh / ngrok)',
+          '未检测到可用的隧道工具（cloudflared / ssh / ngrok）',
+        ),
+        {
         requested,
         attempts: [],
         suggestions: formatTunnelFailureAdvice({
@@ -357,24 +362,30 @@ export async function startTunnel(
           return handle;
         }
         await handle.close();
-        const reason = `${candidate} 隧道域名 (${handle.publicUrl}) 无法解析或不可达`;
+        const reason = tr(
+          `${candidate} tunnel domain (${handle.publicUrl}) is unreachable or failed DNS resolution`,
+          `${candidate} 隧道域名 (${handle.publicUrl}) 无法解析或不可达`,
+        );
         attempts.push({ provider: candidate, reason });
         console.warn(
-          `[deskpilot] ${reason}${hasNext ? '，尝试下一个隧道通道...' : ''}`,
+          `[deskpilot] ${reason}${hasNext ? tr('; trying next tunnel provider...', '，尝试下一个隧道通道...') : ''}`,
         );
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
         attempts.push({ provider: candidate, reason });
         console.warn(
-          `[deskpilot] ${candidate} 隧道启动失败 (${reason})${hasNext ? '，尝试下一个隧道通道...' : ''}`,
+          tr(
+            `[deskpilot] ${candidate} tunnel failed to start (${reason})${hasNext ? '; trying next tunnel provider...' : ''}`,
+            `[deskpilot] ${candidate} 隧道启动失败 (${reason})${hasNext ? '，尝试下一个隧道通道...' : ''}`,
+          ),
         );
       }
     }
 
     const summary =
       attempts.length > 0
-        ? attempts.map((a) => `${a.provider}: ${a.reason}`).join('；')
-        : '所有公网隧道均启动失败';
+        ? attempts.map((a) => `${a.provider}: ${a.reason}`).join('; ')
+        : tr('All public tunnels failed to start', '所有公网隧道均启动失败');
     throw new TunnelStartError(summary, {
       requested,
       attempts,
@@ -405,7 +416,10 @@ export async function startTunnel(
   const reachable = await verifyTunnelReachable(requested, handle.publicUrl, 15_000);
   if (!reachable) {
     console.warn(
-      `[deskpilot] 警告：${handle.publicUrl} 在当前网络下暂未通过 DNS/HTTPS 自检（如扫码报 NXDOMAIN，请稍等几秒重试或改用 deskpilot --tunnel pinggy）。`,
+      tr(
+        `[deskpilot] Warning: ${handle.publicUrl} did not pass local DNS/HTTPS self-check (if your phone shows NXDOMAIN, wait a few seconds and retry or try \`deskpilot --tunnel pinggy\`).`,
+        `[deskpilot] 警告：${handle.publicUrl} 在当前网络下暂未通过 DNS/HTTPS 自检（如扫码报 NXDOMAIN，请稍等几秒重试或改用 deskpilot --tunnel pinggy）。`,
+      ),
     );
   }
   return handle;
@@ -427,7 +441,10 @@ async function launchSingleTunnel(
     binary = resolveCloudflaredBinary();
     if (!binary) {
       throw new Error(
-        '未检测到 cloudflared，请先安装 (Windows: winget install Cloudflare.cloudflared)，或改用 --tunnel pinggy',
+        tr(
+          'cloudflared not found. Install it first (Windows: winget install Cloudflare.cloudflared; macOS: brew install cloudflared), or use --tunnel pinggy',
+          '未检测到 cloudflared，请先安装 (Windows: winget install Cloudflare.cloudflared)，或改用 --tunnel pinggy',
+        ),
       );
     }
     // Use HTTP/2 instead of QUIC for higher reliability across corporate/mobile NATs
@@ -435,7 +452,7 @@ async function launchSingleTunnel(
   } else if (provider === 'pinggy') {
     binary = resolveCliBinary('ssh');
     if (!binary) {
-      throw new Error('未检测到 ssh 命令，无法启动 Pinggy 隧道');
+      throw new Error(tr('ssh command not found; cannot start Pinggy tunnel', '未检测到 ssh 命令，无法启动 Pinggy 隧道'));
     }
     const nullDev = process.platform === 'win32' ? 'NUL' : '/dev/null';
     args = [
@@ -456,7 +473,12 @@ async function launchSingleTunnel(
   } else if (provider === 'ngrok') {
     binary = resolveCliBinary('ngrok');
     if (!binary) {
-      throw new Error('未检测到 ngrok，请先安装并登录 ngrok，或改用 --tunnel cloudflare / pinggy');
+      throw new Error(
+        tr(
+          'ngrok not found. Install and sign in to ngrok, or use --tunnel cloudflare / pinggy',
+          '未检测到 ngrok，请先安装并登录 ngrok，或改用 --tunnel cloudflare / pinggy',
+        ),
+      );
     }
     args = ['http', String(port), '--log=stdout', '--log-format=logfmt'];
   }
@@ -477,7 +499,14 @@ async function launchSingleTunnel(
       } catch {
         // ignore
       }
-      reject(new Error(`等待 ${provider} 隧道地址超时 (${Math.round(timeoutMs / 1000)}s)`));
+      reject(
+        new Error(
+          tr(
+            `Timed out waiting for ${provider} tunnel URL (${Math.round(timeoutMs / 1000)}s)`,
+            `等待 ${provider} 隧道地址超时 (${Math.round(timeoutMs / 1000)}s)`,
+          ),
+        ),
+      );
     }, timeoutMs);
 
     const onChunk = (chunk: Buffer) => {
@@ -507,7 +536,10 @@ async function launchSingleTunnel(
       clearTimeout(timer);
       reject(
         new Error(
-          `${provider} 隧道进程提前退出 (code=${code}): ${buffer.trim().slice(-240)}`,
+          tr(
+            `${provider} tunnel process exited early (code=${code}): ${buffer.trim().slice(-240)}`,
+            `${provider} 隧道进程提前退出 (code=${code}): ${buffer.trim().slice(-240)}`,
+          ),
         ),
       );
     });
@@ -530,11 +562,13 @@ async function launchSingleTunnel(
 
   child.once('exit', (code, signal) => {
     emitUnexpectedExit(
-      signal ? `${provider} 隧道被信号终止 (${signal})` : `${provider} 隧道连接断开 (code=${code ?? 'unknown'})`,
+      signal
+        ? tr(`${provider} tunnel terminated by signal (${signal})`, `${provider} 隧道被信号终止 (${signal})`)
+        : tr(`${provider} tunnel disconnected (code=${code ?? 'unknown'})`, `${provider} 隧道连接断开 (code=${code ?? 'unknown'})`),
     );
   });
   child.once('error', (err) => {
-    emitUnexpectedExit(`${provider} 隧道进程异常: ${err.message}`);
+    emitUnexpectedExit(tr(`${provider} tunnel process error: ${err.message}`, `${provider} 隧道进程异常: ${err.message}`));
   });
 
   return {
@@ -560,11 +594,16 @@ async function launchNamedCloudflareTunnel(
 ): Promise<TunnelHandle> {
   const binary = resolveCloudflaredBinary();
   if (!binary) {
-    throw new Error('未检测到 cloudflared，无法启动固定域名隧道');
+    throw new Error(tr('cloudflared not found; cannot start named domain tunnel', '未检测到 cloudflared，无法启动固定域名隧道'));
   }
   const named = loadNamedTunnelConfig();
   if (!named) {
-    throw new Error(`未找到固定隧道配置 (${getNamedTunnelConfigPath()})`);
+    throw new Error(
+      tr(
+        `Named tunnel config not found (${getNamedTunnelConfigPath()})`,
+        `未找到固定隧道配置 (${getNamedTunnelConfigPath()})`,
+      ),
+    );
   }
 
   const configDir = path.join(os.homedir(), '.deskpilot');
@@ -601,7 +640,14 @@ async function launchNamedCloudflareTunnel(
       } catch {
         // ignore
       }
-      reject(new Error(`等待固定隧道 ${named.hostname} 连接超时`));
+      reject(
+        new Error(
+          tr(
+            `Timed out waiting for named tunnel ${named.hostname} to connect`,
+            `等待固定隧道 ${named.hostname} 连接超时`,
+          ),
+        ),
+      );
     }, timeoutMs);
 
     const onChunk = (chunk: Buffer) => {
@@ -628,7 +674,14 @@ async function launchNamedCloudflareTunnel(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      reject(new Error(`固定隧道进程提前退出 (code=${code}): ${buffer.trim().slice(-240)}`));
+      reject(
+        new Error(
+          tr(
+            `Named tunnel process exited early (code=${code}): ${buffer.trim().slice(-240)}`,
+            `固定隧道进程提前退出 (code=${code}): ${buffer.trim().slice(-240)}`,
+          ),
+        ),
+      );
     });
   });
 
@@ -649,11 +702,13 @@ async function launchNamedCloudflareTunnel(
 
   child.once('exit', (code, signal) => {
     emitUnexpectedExit(
-      signal ? `固定隧道被信号终止 (${signal})` : `固定隧道连接断开 (code=${code ?? 'unknown'})`,
+      signal
+        ? tr(`Named tunnel terminated by signal (${signal})`, `固定隧道被信号终止 (${signal})`)
+        : tr(`Named tunnel disconnected (code=${code ?? 'unknown'})`, `固定隧道连接断开 (code=${code ?? 'unknown'})`),
     );
   });
   child.once('error', (err) => {
-    emitUnexpectedExit(`固定隧道进程异常: ${err.message}`);
+    emitUnexpectedExit(tr(`Named tunnel process error: ${err.message}`, `固定隧道进程异常: ${err.message}`));
   });
 
   return {
