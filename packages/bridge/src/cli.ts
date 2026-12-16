@@ -16,6 +16,7 @@ import {
   runDaemonCommand,
   writeCurrentDaemonPid,
 } from './daemon.js';
+import { listenForStop } from './daemonControl.js';
 import { SessionHub } from './hub.js';
 import { applyBridgeLocaleOverride, getBridgeLocale, tr } from './i18n.js';
 import { cleanupExpiredUploads } from './media.js';
@@ -149,7 +150,7 @@ DeskPilot — 轻量本地 AI Agent 桥接服务 (Antigravity / Codex / Claude C
 用法:
   deskpilot [start] [选项]
   deskpilot setup-tunnel [子域名] [--name <隧道名>]   # 一键配置 Cloudflare 固定域名隧道（支持多台电脑各自绑定子域名）
-  deskpilot daemon <install|start|stop|status|logs>   # 后台静默运行与开机自启管理（支持 Windows / macOS / Linux）
+  deskpilot daemon <install|start|stop|status|pair|logs>   # 后台静默运行与开机自启管理（支持 Windows / macOS / Linux）
 
 选项:
   --port <端口>            监听端口（默认 3890）
@@ -177,7 +178,7 @@ DeskPilot — Lightweight local bridge for AI coding agents (Antigravity / Codex
 Usage:
   deskpilot [start] [options]
   deskpilot setup-tunnel [hostname] [--name <name>]   # Configure a permanent Cloudflare Named Tunnel
-  deskpilot daemon <install|start|stop|status|logs>   # Background service & auto-start (Win / macOS / Linux)
+  deskpilot daemon <install|start|stop|status|pair|logs>   # Background service & auto-start (Win / macOS / Linux)
 
 Options:
   --port <port>            HTTP/WS listening port (default: 3890)
@@ -223,7 +224,7 @@ async function main(): Promise<void> {
   }
   if (rawArgv[0] === 'daemon') {
     await runDaemonCommand(rawArgv.slice(1));
-    process.exit(0);
+    process.exit(process.exitCode ?? 0);
   }
 
   const cli = parseArgs(rawArgv);
@@ -336,14 +337,32 @@ async function main(): Promise<void> {
   });
   serverRef = server;
 
-  if (cli.daemonChild) {
-    writeCurrentDaemonPid(
-      config.port,
-      rawArgv.filter((a) => a !== '--daemon-child'),
-    );
-  }
-
   let tunnel: TunnelHandle | null = null;
+  let control: ReturnType<typeof listenForStop> | undefined;
+  let stopping = false;
+  const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    control?.dispose();
+    console.log(tr('Shutting down DeskPilot Bridge...', '正在关闭 DeskPilot Bridge...'));
+    try {
+      await tunnel?.close();
+      await server.close();
+      await hub.stop();
+      if (control) clearCurrentDaemonPidIfSelf(control.instance);
+      process.exit(0);
+    } catch (error) {
+      console.error('[deskpilot] Shutdown failed', error);
+      process.exit(1);
+    }
+  };
+  if (cli.daemonChild) {
+    control = listenForStop(() => void shutdown());
+    writeCurrentDaemonPid(config.port, rawArgv.filter((a) => a !== '--daemon-child'), control.instance);
+  }
+  process.once('SIGINT', () => void shutdown());
+  process.once('SIGTERM', () => void shutdown());
+
   if (cli.tunnel) {
     console.log(
       legacyConsole
@@ -381,13 +400,17 @@ async function main(): Promise<void> {
         onReconnected: ({ provider, publicUrl, urlChanged }) => {
           server.setPublicBaseUrl(publicUrl, `tunnel:${provider}`);
           if (urlChanged) {
-            console.log(
-              tr(
-                `\n[deskpilot] ✅ Tunnel recovered (${provider.toUpperCase()}). New URL: ${server.pairUrl}\n`,
-                `\n[deskpilot] ✅ 公网隧道已恢复 (${provider.toUpperCase()})，新访问地址：${server.pairUrl}\n`,
-              ),
-            );
-            qrcodeTerminal.generate(server.pairUrl, { small: !legacyConsole });
+            if (cli.daemonChild) {
+              console.log(tr('[deskpilot] Tunnel recovered.', '[deskpilot] 公网隧道已恢复。'));
+            } else {
+              console.log(
+                tr(
+                  `\n[deskpilot] ✅ Tunnel recovered (${provider.toUpperCase()}). New URL: ${server.pairUrl}\n`,
+                  `\n[deskpilot] ✅ 公网隧道已恢复 (${provider.toUpperCase()})，新访问地址：${server.pairUrl}\n`,
+                ),
+              );
+              qrcodeTerminal.generate(server.pairUrl, { small: !legacyConsole });
+            }
             void notifier.notify(
               {
                 kind: 'tunnel_recovered',
@@ -436,6 +459,8 @@ async function main(): Promise<void> {
           ),
         );
       }
+      control?.dispose();
+      if (control) clearCurrentDaemonPidIfSelf(control.instance);
       await server.close().catch(() => {});
       await hub.stop().catch(() => {});
       process.exit(1);
@@ -455,7 +480,6 @@ async function main(): Promise<void> {
     : network.mode.toUpperCase();
 
   const localBase = `http://127.0.0.1:${config.port}`;
-  const encodedToken = encodeURIComponent(config.token);
 
   console.log('==============================================================');
   console.log(
@@ -466,11 +490,14 @@ async function main(): Promise<void> {
   );
   console.log('==============================================================');
   console.log(`  ${tr('Network  ', '网络模式 ')}: ${modeDisplay}`);
-  console.log(`  ${tr('Pair URL ', '扫码直达 ')}: ${server.pairUrl}`);
-  console.log(`  ${tr('HD QR    ', '高清扫码 ')}: ${localBase}/pair?token=${encodedToken}`);
-  console.log(`  ${tr('Local UI ', '本机打开 ')}: ${localBase}/?token=${encodedToken}`);
-  console.log(`  ${tr('WS URL   ', 'WS 地址  ')}: ${server.wsUrl}`);
-  console.log(`  ${tr('Token    ', '访问令牌 ')}: ${config.token}`);
+  if (!cli.daemonChild) {
+    const encodedToken = encodeURIComponent(config.token);
+    console.log(`  ${tr('Pair URL ', '扫码直达 ')}: ${server.pairUrl}`);
+    console.log(`  ${tr('HD QR    ', '高清扫码 ')}: ${localBase}/pair?token=${encodedToken}`);
+    console.log(`  ${tr('Local UI ', '本机打开 ')}: ${localBase}/?token=${encodedToken}`);
+    console.log(`  ${tr('WS URL   ', 'WS 地址  ')}: ${server.wsUrl}`);
+    console.log(`  ${tr('Token    ', '访问令牌 ')}: ${config.token}`);
+  }
   if (!tunnel && network.tailscaleIp && network.mode !== 'tailscale') {
     console.log(
       tr(
@@ -530,6 +557,7 @@ async function main(): Promise<void> {
     console.log(`   ${icon} ${p.displayName.padEnd(13)} ${detail}`);
   }
   console.log('--------------------------------------------------------------');
+  if (cli.daemonChild) return;
   console.log(
     legacyConsole
       ? tr(
@@ -573,18 +601,6 @@ async function main(): Promise<void> {
       '\n  保持此窗口运行。按 Ctrl+C 停止服务。\n',
     ),
   );
-
-  const shutdown = async () => {
-    console.log(tr('\nShutting down DeskPilot Bridge...', '\n正在关闭 DeskPilot Bridge...'));
-    if (tunnel) await tunnel.close();
-    await server.close();
-    await hub.stop();
-    if (cli.daemonChild) clearCurrentDaemonPidIfSelf();
-    process.exit(0);
-  };
-
-  process.once('SIGINT', () => void shutdown());
-  process.once('SIGTERM', () => void shutdown());
 }
 
 main().catch((err) => {

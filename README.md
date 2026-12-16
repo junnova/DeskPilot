@@ -28,7 +28,7 @@
 - **Multi-Agent & SSH Hub**: Manage **Antigravity**, **Codex**, and **Claude Code** sessions across your local machine and SSH hosts in one feed — with status filters, pinning, interactive approvals, and **live mid-session switching for models, reasoning effort, and Claude permission modes**.
 - **Visual Diffs & Git Review**: Approval cards and tool steps render color-coded unified diffs; tap the top-bar **Git Changes drawer** anytime for a read-only working tree review.
 - **Images, Files & Mobile Ergonomics**: Upload screenshots or files from your phone (stored outside your repo so `git status` stays clean), preview Markdown/logs read-only, enjoy per-session drafts, ⚡ quick-prompt chips, and keyboard or cloud voice dictation.
-- **Off-Screen Push Notifications**: Get lock-screen alerts via **ntfy / Telegram / Bark / Feishu / Webhook** with a single-use 15-minute jump ticket so tapping a notification opens the exact session without exposing your main token.
+- **Off-Screen Push Notifications** via **ntfy / Telegram / Bark / Feishu / Webhook** open the session in a paired browser. Other browsers get a temporary read-only preview.
 - **Built for 24/7 Runs**: Tasks run on your computer (locking your phone never interrupts them). Public HTTPS tunnels auto-reconnect via a built-in watchdog, and `deskpilot daemon` handles background execution & login autostart.
 
 ## Why DeskPilot?
@@ -89,11 +89,16 @@ Scan the QR code printed in your terminal with your phone camera to connect righ
 | **Local Wi-Fi / LAN direct access** | `deskpilot` |
 | **Bind your own custom domain (permanent URL)** | `deskpilot setup-tunnel` |
 | **Run silently in background / status / stop / logs** | `deskpilot daemon start --tunnel` / `status` / `stop` / `logs` |
+| **Show the daemon pairing URL with the main token** | Run `deskpilot daemon pair` in a local interactive terminal. Keep its output private. |
 | **Install / remove login autostart (Win/macOS/Linux)** | `deskpilot daemon install --tunnel` / `uninstall` |
 | **Mount extra SSH remote hosts** | `deskpilot --tunnel --ssh-hosts dev-server,gpu-box` |
 | **Tailscale private network access** | `deskpilot --tailscale` |
 | **Force CLI language (`en` or `zh`)** | `deskpilot --lang en` (auto-detected by default) |
 | **Rotate access token** | `deskpilot --reset-token` |
+
+**When upgrading**, identify and stop the old daemon first. The new stop command uses an instance-specific local request and refuses to stop an unverified process. If older logs, pairing links or push notifications may have been shared, stop the service, rotate the token, restart and pair again. Reinstall autostart if its arguments included a token and review existing log files.
+
+**When creating a session**, check the execution host and working directory. SSH hosts must be connected and writable. Antigravity uses the host CLI permission settings. Handle interactive approval requests on the host.
 
 ---
 
@@ -106,6 +111,8 @@ Scan the QR code printed in your terminal with your phone camera to connect righ
 2. Choose a channel (**ntfy** works cross-platform, **Telegram Bot** adds an inline open button, **Bark** supports iOS time-sensitive notifications), paste your endpoint/credentials, save, and tap **Send Test**.
 3. Enable **Only push when phone is disconnected** to avoid duplicate notifications while actively watching.
 4. For Feishu/Lark bots, security settings can be left empty or configured with custom keyword `DeskPilot`.
+
+Each session link can be redeemed once. Preview access expires 15 minutes after the ticket was issued. An unpaired browser can read up to the last 10 user and assistant text messages in that session. Selecting **Go to pairing** revokes the preview. Pair separately to reply, approve actions or open other sessions. Test and tunnel recovery notifications contain no preview ticket.
 
 </details>
 

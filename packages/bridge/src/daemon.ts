@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getConfigDir, loadOrCreateConfig } from './config.js';
 import { getBridgeLocale, tr } from './i18n.js';
+import { requestDaemonStop } from './daemonControl.js';
 import { loadNamedTunnelConfig } from './tunnel.js';
 
 export type DaemonAction =
@@ -12,6 +13,7 @@ export type DaemonAction =
   | 'stop'
   | 'restart'
   | 'status'
+  | 'pair'
   | 'logs'
   | 'install'
   | 'uninstall'
@@ -24,6 +26,7 @@ export interface DaemonSavedConfig {
 }
 
 export interface DaemonPidInfo {
+  instance?: string;
   pid: number;
   port: number;
   startedAt: string;
@@ -63,6 +66,7 @@ export function parseDaemonArgs(argv: string[]): {
     'stop',
     'restart',
     'status',
+    'pair',
     'logs',
     'install',
     'uninstall',
@@ -123,7 +127,7 @@ export function saveDaemonConfig(args: string[], cwd: string): DaemonSavedConfig
   const dir = getConfigDir();
   fs.mkdirSync(dir, { recursive: true });
   const data: DaemonSavedConfig = {
-    args,
+    args: splitDaemonArgs(args).args,
     cwd,
     updatedAt: new Date().toISOString(),
   };
@@ -139,9 +143,10 @@ export function readPidInfo(): DaemonPidInfo | null {
   if (!fs.existsSync(pidPath)) return null;
   try {
     const parsed = JSON.parse(fs.readFileSync(pidPath, 'utf8')) as Partial<DaemonPidInfo>;
-    if (typeof parsed.pid !== 'number' || parsed.pid <= 0) return null;
+    if (typeof parsed.pid !== 'number' || !Number.isSafeInteger(parsed.pid) || parsed.pid <= 0) return null;
     return {
       pid: parsed.pid,
+      instance: typeof parsed.instance === 'string' ? parsed.instance : undefined,
       port: typeof parsed.port === 'number' ? parsed.port : 3890,
       startedAt: parsed.startedAt || '',
       args: Array.isArray(parsed.args) ? parsed.args : [],
@@ -152,14 +157,15 @@ export function readPidInfo(): DaemonPidInfo | null {
   }
 }
 
-export function writeCurrentDaemonPid(port: number, args: string[]): void {
+export function writeCurrentDaemonPid(port: number, args: string[], instance: string): void {
   const dir = getConfigDir();
   fs.mkdirSync(dir, { recursive: true });
   const pidInfo: DaemonPidInfo = {
     pid: process.pid,
+    instance,
     port,
     startedAt: new Date().toISOString(),
-    args,
+    args: splitDaemonArgs(args).args,
     logFile: getDaemonLogPath(),
   };
   fs.writeFileSync(getDaemonPidPath(), JSON.stringify(pidInfo, null, 2), {
@@ -168,9 +174,9 @@ export function writeCurrentDaemonPid(port: number, args: string[]): void {
   });
 }
 
-export function clearCurrentDaemonPidIfSelf(): void {
+export function clearCurrentDaemonPidIfSelf(instance: string): void {
   const existing = readPidInfo();
-  if (existing && existing.pid === process.pid) {
+  if (existing && existing.pid === process.pid && existing.instance === instance) {
     try {
       fs.unlinkSync(getDaemonPidPath());
     } catch {
@@ -186,7 +192,9 @@ export function isProcessAlive(pid: number): boolean {
     return true;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
-    return code === 'EPERM';
+    if (code === 'ESRCH') return false;
+    if (code === 'EPERM' || code === 'EACCES') return true;
+    throw err;
   }
 }
 
@@ -342,6 +350,43 @@ async function queryBridgeInfo(port: number, token: string): Promise<{
   }
 }
 
+// Tokens live in the private bridge config, never in saved argv, startup scripts or logs.
+export function splitDaemonArgs(input: string[]) {
+  const args: string[] = [];
+  let token: string | undefined;
+  let resetToken = false;
+  for (let i = 0; i < input.length; i++) {
+    const arg = input[i];
+    if (arg === '--token' || arg.startsWith('--token=')) {
+      token = arg === '--token' ? input[++i] : arg.slice('--token='.length);
+      if (!token?.trim()) throw new Error(tr('Missing token', '缺少访问令牌'));
+    } else if (arg === '--reset-token') {
+      resetToken = true;
+    } else {
+      args.push(arg);
+    }
+  }
+  return { args, token, resetToken };
+}
+
+function prepareDaemon(passedArgs: string[]) {
+  const options = resolveEffectiveArgs(passedArgs);
+  const { args, token, resetToken } = splitDaemonArgs(options.args);
+  if (token || resetToken) {
+    const active = readPidInfo();
+    if (active && isProcessAlive(active.pid)) {
+      throw new Error(tr('Stop the daemon before changing its token.', '请先停止后台服务再修改令牌。'));
+    }
+  }
+  const config = loadOrCreateConfig({ token, resetToken });
+  saveDaemonConfig(args, options.cwd);
+  const logFile = getDaemonLogPath();
+  fs.mkdirSync(path.dirname(logFile), { recursive: true, mode: 0o700 });
+  fs.closeSync(fs.openSync(logFile, 'a', 0o600));
+  if (process.platform !== 'win32') fs.chmodSync(logFile, 0o600);
+  return { args, cwd: options.cwd, config, logFile };
+}
+
 function resolveEffectiveArgs(passedArgs: string[]): { args: string[]; cwd: string } {
   const saved = loadDaemonConfig();
   if (passedArgs.length > 0) {
@@ -356,31 +401,22 @@ function resolveEffectiveArgs(passedArgs: string[]): { args: string[]; cwd: stri
 }
 
 async function startBackgroundDaemon(passedArgs: string[]): Promise<void> {
-  const cfg = loadOrCreateConfig();
   const existing = readPidInfo();
   if (existing && isProcessAlive(existing.pid)) {
-    const info = await queryBridgeInfo(existing.port, cfg.token);
     console.log(
       tr(
         `DeskPilot background service is already running (PID=${existing.pid}, port=${existing.port})`,
         `DeskPilot 后台服务已在运行中 (PID=${existing.pid}, 端口=${existing.port})`,
       ),
     );
-    if (info.pairUrl) {
-      console.log(`  ${tr('Pair URL', '访问地址')}: ${info.pairUrl}`);
-    }
+    console.log(tr('  To pair: deskpilot daemon pair', '  配对请运行 deskpilot daemon pair'));
     console.log(`  ${tr('Log file', '日志文件')}: ${existing.logFile}`);
     return;
   }
 
-  const { args, cwd } = resolveEffectiveArgs(passedArgs);
-  saveDaemonConfig(args, cwd);
-
+  const { args, cwd, config: cfg, logFile } = prepareDaemon(passedArgs);
   const port = extractPortFromArgs(args, cfg.port);
-  const logFile = getDaemonLogPath();
-  fs.mkdirSync(path.dirname(logFile), { recursive: true });
-
-  const logFd = fs.openSync(logFile, 'a');
+  const logFd = fs.openSync(logFile, 'a', 0o600);
   const cliPath = getDaemonCliEntryPath();
   const child = spawn(process.execPath, [cliPath, '--daemon-child', ...args], {
     cwd,
@@ -394,17 +430,7 @@ async function startBackgroundDaemon(passedArgs: string[]): Promise<void> {
     throw new Error(tr('Failed to start DeskPilot background process', '无法拉起 DeskPilot 后台进程'));
   }
 
-  const pidInfo: DaemonPidInfo = {
-    pid: child.pid,
-    port,
-    startedAt: new Date().toISOString(),
-    args,
-    logFile,
-  };
-  fs.writeFileSync(getDaemonPidPath(), JSON.stringify(pidInfo, null, 2), {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
+  // The child publishes its own instance ID once its stop listener is ready.
   child.unref();
 
   console.log(
@@ -447,14 +473,11 @@ async function startBackgroundDaemon(passedArgs: string[]): Promise<void> {
       ),
     );
     console.log(`  ${tr('Network ', '网络模式')}: ${lastInfo.networkMode || 'LAN'}`);
-    if (lastInfo.pairUrl) {
-      console.log(`  ${tr('Pair URL', '访问地址')}: ${lastInfo.pairUrl}`);
-    }
     console.log(`  ${tr('Log file', '日志文件')}: ${logFile}`);
     console.log(
       tr(
-        '  Commands: deskpilot daemon status | logs | stop',
-        '  常用命令: deskpilot daemon status | logs | stop',
+        '  Commands: deskpilot daemon pair | status | logs | stop',
+        '  常用命令: deskpilot daemon pair | status | logs | stop',
       ),
     );
   } else {
@@ -500,34 +523,10 @@ async function stopBackgroundDaemon(): Promise<boolean> {
     return false;
   }
 
-  try {
-    if (process.platform === 'win32') {
-      execFileSync('taskkill', ['/PID', String(existing.pid), '/T', '/F'], {
-        stdio: 'ignore',
-        windowsHide: true,
-      });
-    } else {
-      process.kill(existing.pid, 'SIGTERM');
-      const deadline = Date.now() + 5000;
-      while (Date.now() < deadline && isProcessAlive(existing.pid)) {
-        await new Promise((r) => setTimeout(r, 200));
-      }
-      if (isProcessAlive(existing.pid)) {
-        process.kill(existing.pid, 'SIGKILL');
-      }
-    }
-  } catch (err) {
-    console.warn(
-      tr('Warning while stopping background process:', '停止后台进程时出现提示：'),
-      err instanceof Error ? err.message : String(err),
-    );
-  }
-
-  try {
-    fs.unlinkSync(getDaemonPidPath());
-  } catch {
-    // ignore
-  }
+  await requestDaemonStop(existing.instance || '', () =>
+    !isProcessAlive(existing.pid) && readPidInfo()?.instance !== existing.instance,
+  );
+  // Only the owner clears its PID file. Never delete a replacement daemon's file.
   console.log(
     tr(
       `✅ Stopped DeskPilot background service (PID=${existing.pid})`,
@@ -560,11 +559,8 @@ function isAutostartInstalled(): boolean {
 }
 
 async function installAutostart(passedArgs: string[]): Promise<void> {
-  const { args, cwd } = resolveEffectiveArgs(passedArgs);
-  saveDaemonConfig(args, cwd);
+  const { args, cwd, logFile } = prepareDaemon(passedArgs);
   const cliPath = getDaemonCliEntryPath();
-  const logFile = getDaemonLogPath();
-  fs.mkdirSync(path.dirname(logFile), { recursive: true });
 
   if (process.platform === 'win32') {
     const cmdPath = path.join(getConfigDir(), 'daemon-launch.cmd');
@@ -768,15 +764,22 @@ async function showDaemonStatus(): Promise<void> {
     `  ${tr('Autostart', '开机自启 ')} : ${autostart ? tr('Installed', '已安装') : tr('Not installed', '未安装')}`,
   );
   console.log(
-    `  ${tr('Arguments', '配置参数 ')} : ${saved?.args?.length ? saved.args.join(' ') : tr('(default)', '(默认)')}`,
+    `  ${tr('Arguments', '配置参数 ')} : ${saved?.args?.length ? splitDaemonArgs(saved.args).args.join(' ') : tr('(default)', '(默认)')}`,
   );
   if (liveInfo.ok) {
     console.log(`  ${tr('Network  ', '网络模式 ')} : ${liveInfo.networkMode || 'LAN'}`);
-    if (liveInfo.pairUrl) {
-      console.log(`  ${tr('Pair URL ', '访问地址 ')} : ${liveInfo.pairUrl}`);
-    }
   }
   console.log(`  ${tr('Log file ', '日志文件 ')} : ${getDaemonLogPath()}`);
+}
+
+// Also protect users viewing logs created by older releases.
+export function redactDaemonLog(text: string): string {
+  return text
+    .replace(/([?&]token=)[^&\s]+/gi, '$1[redacted]')
+    .replace(/((?:Token|访问令牌)[ \t]*[:：][ \t]*|--token[= \t]+).*/gi, '$1[redacted]')
+    .split('\n')
+    .filter((line) => !/[▀▄█]|\x1b\[(?:40|47)m/.test(line))
+    .join('\n');
 }
 
 function showDaemonLogs(lines: number): void {
@@ -787,7 +790,7 @@ function showDaemonLogs(lines: number): void {
   }
   const content = fs.readFileSync(logFile, 'utf8');
   const allLines = content.replace(/\r\n/g, '\n').split('\n');
-  const tail = allLines.slice(-lines).join('\n');
+  const tail = redactDaemonLog(allLines.slice(-lines).join('\n'));
   console.log(tail);
 }
 
@@ -800,7 +803,8 @@ DeskPilot 后台守护与开机自启管理
   deskpilot daemon start [Bridge选项...]      # 在后台静默启动（如 deskpilot daemon start --tunnel）
   deskpilot daemon stop                       # 停止后台服务
   deskpilot daemon restart [Bridge选项...]    # 重启后台服务
-  deskpilot daemon status                     # 查看后台运行状态与当前访问地址
+  deskpilot daemon status                     # 查看后台运行状态
+  deskpilot daemon pair                       # 仅在交互式终端显示含访问令牌的配对地址
   deskpilot daemon logs [--lines 80]          # 查看后台运行日志
   deskpilot daemon install [Bridge选项...]    # 注册登录开机自启并立即后台启动（Win/macOS/Linux）
   deskpilot daemon uninstall                  # 取消开机自启并停止后台服务
@@ -819,7 +823,8 @@ Usage:
   deskpilot daemon start [bridge options...]    # Start silently in the background (e.g. --tunnel)
   deskpilot daemon stop                         # Stop background service
   deskpilot daemon restart [bridge options...]  # Restart background service
-  deskpilot daemon status                       # Show status and current access URL
+  deskpilot daemon status                       # Show background service status
+  deskpilot daemon pair                         # Reveal the pairing URL in an interactive terminal
   deskpilot daemon logs [--lines 80]            # View recent background logs
   deskpilot daemon install [bridge options...]  # Register login autostart & start now (Win/macOS/Linux)
   deskpilot daemon uninstall                    # Remove autostart & stop background service
@@ -846,6 +851,20 @@ export async function runDaemonCommand(argv: string[]): Promise<void> {
     case 'status':
       await showDaemonStatus();
       break;
+    case 'pair': {
+      if (!process.stdout.isTTY) {
+        throw new Error(tr('Pairing requires an interactive terminal.', '请在交互式终端查看配对地址。'));
+      }
+      const pidInfo = readPidInfo();
+      const info = pidInfo && isProcessAlive(pidInfo.pid)
+        ? await queryBridgeInfo(pidInfo.port, loadOrCreateConfig().token)
+        : null;
+      if (!info?.ok || !info.pairUrl) {
+        throw new Error(tr('Cannot reach the daemon.', '无法连接到后台服务。'));
+      }
+      console.log(`  ${tr('Pair URL', '访问地址')}: ${info.pairUrl}`);
+      break;
+    }
     case 'logs':
       showDaemonLogs(parsed.lines);
       break;

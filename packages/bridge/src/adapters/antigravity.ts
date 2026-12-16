@@ -28,6 +28,8 @@ import {
   getCliVersion,
   resolveCliBinary,
   spawnResolvedCli,
+  requireLocalDirectory,
+  REMOTE_CWD_CHECK,
   type ResolvedCli,
 } from '../utils/cliSpawn.js';
 
@@ -651,6 +653,7 @@ export class AntigravityAdapter implements AgentAdapter {
         approvals: false,
         userInput: false,
         createSession: localAvailable || reachableRemotes.some((h) => Boolean(h.agyPath)),
+        createLocalSession: localAvailable,
         cancelTurn: true,
         resumeSession: true,
       },
@@ -794,7 +797,7 @@ export class AntigravityAdapter implements AgentAdapter {
       id: localId,
       provider: this.id,
       title: options.prompt?.trim().slice(0, 60) || tr('New Antigravity Session', '新 Antigravity 会话'),
-      cwd: options.cwd || process.cwd(),
+      cwd: requireLocalDirectory(options.cwd || process.cwd()),
       status: 'idle',
       createdAt: now,
       updatedAt: now,
@@ -877,7 +880,8 @@ export class AntigravityAdapter implements AgentAdapter {
 
     const existing = this.sessions.get(sessionId);
     const meta = this.discovered.get(sessionId);
-    const cwd = options?.cwd || existing?.cwd || (remoteHost ? '~' : process.cwd());
+    const requestedCwd = options?.cwd || existing?.cwd || (remoteHost ? '~' : process.cwd());
+    const cwd = remoteHost ? requestedCwd : requireLocalDirectory(requestedCwd);
     const now = Date.now();
     const attachments = options?.attachments?.length ? options.attachments : undefined;
     const displayText = prompt.trim();
@@ -976,10 +980,6 @@ export class AntigravityAdapter implements AgentAdapter {
       effectivePrompt,
       '--output-format',
       'stream-json',
-      // Non-interactive print mode cannot prompt a TTY for tool approvals;
-      // allow workspace edits & commands while still honoring user deny rules in settings.json.
-      '--settings',
-      JSON.stringify({ toolPermission: 'always-proceed', agentMode: 'accept-edits' }),
     ];
     for (const dir of getAttachmentUploadDirs(attachments)) {
       args.push('--add-dir', dir);
@@ -1019,6 +1019,14 @@ export class AntigravityAdapter implements AgentAdapter {
     let assistantText = '';
     let reasoningText = '';
     let stderrText = '';
+    let failure = '';
+    const stopForApproval = () => {
+      failure = tr(
+        'Approval required. This run was stopped because print mode cannot collect approvals. Review it on the host.',
+        '需要审批。当前打印模式无法接收审批，已停止本次执行，请在主机上处理。',
+      );
+      child.kill();
+    };
 
     const rl = readline.createInterface({ input: child.stdout!, crlfDelay: Infinity });
     rl.on('line', (line) => {
@@ -1031,6 +1039,11 @@ export class AntigravityAdapter implements AgentAdapter {
         return;
       }
 
+      if (failure) return;
+      if (ev.event === 'approval_request' || ev.event === 'permission_request') {
+        stopForApproval();
+        return;
+      }
       if (ev.event === 'init') {
         const realConvId = typeof ev.conversation_id === 'string' ? ev.conversation_id : undefined;
         if (realConvId) {
@@ -1065,6 +1078,10 @@ export class AntigravityAdapter implements AgentAdapter {
           };
         };
 
+        if (su.state === 'WAITING_FOR_APPROVAL' || su.state === 'PENDING_APPROVAL') {
+          stopForApproval();
+          return;
+        }
         if (typeof su.thinking_delta === 'string' && su.thinking_delta) {
           reasoningText += su.thinking_delta;
           this.events?.onMessageDelta(
@@ -1132,6 +1149,11 @@ export class AntigravityAdapter implements AgentAdapter {
           response?: string;
           error?: string;
         };
+        if (typeof resObj.error === 'string' && resObj.error.trim()) {
+          failure = resObj.error.trim();
+        } else if (/^(failed|error|denied)$/i.test(resObj.status || '')) {
+          failure = tr('Execution failed. Check the host CLI.', '执行失败，请检查主机上的 CLI。');
+        }
         if (resObj.conversation_id) {
           this.cliConversationMap.set(sessionId, resObj.conversation_id);
           saveAgyLinks(this.cliConversationMap);
@@ -1170,22 +1192,24 @@ export class AntigravityAdapter implements AgentAdapter {
       stderrText += chunk.toString('utf8');
     });
 
-    child.on('exit', (code, signal) => {
+    // Wait for the final JSON and stderr, which can arrive after the exit event.
+    child.on('close', (code, signal) => {
       this.activeProcs.delete(sessionId);
       const startedMs = this.activeTurnStartedAt.get(sessionId);
       this.activeTurnStartedAt.delete(sessionId);
       if (startedMs) {
         this.lastTurnDurationMs.set(sessionId, Math.max(0, Date.now() - startedMs));
       }
-      const isError = code !== 0 && !signal;
-      if (isError && stderrText.trim()) {
+      const isError = !!failure || (code !== 0 && !signal);
+      const detail = failure || stderrText.trim();
+      if (isError && detail) {
         const errMsg: ChatMessage = {
           id: `err-${crypto.randomUUID()}`,
           sessionId,
           role: 'system',
-          content: tr(
-            `Antigravity CLI${remoteHost ? ` (${remoteHost})` : ''} failed (exit ${code}): ${stderrText.trim().slice(0, 600)}`,
-            `Antigravity CLI${remoteHost ? ` (${remoteHost})` : ''} 执行失败 (exit ${code}): ${stderrText.trim().slice(0, 600)}`,
+          content: failure ? failure.slice(0, 600) : tr(
+            `Antigravity CLI${remoteHost ? ` (${remoteHost})` : ''} failed (exit ${code}): ${detail.slice(0, 600)}`,
+            `Antigravity CLI${remoteHost ? ` (${remoteHost})` : ''} 执行失败 (exit ${code}): ${detail.slice(0, 600)}`,
           ),
           createdAt: Date.now(),
         };
@@ -1215,7 +1239,7 @@ export class AntigravityAdapter implements AgentAdapter {
         };
         this.sessions.set(sessionId, updated);
         this.events?.onSessionUpdated(updated);
-        if (!signal) {
+        if (failure || !signal) {
           this.events?.onNotification(
             isError ? 'turn_failed' : 'turn_completed',
             this.id,
@@ -1225,7 +1249,7 @@ export class AntigravityAdapter implements AgentAdapter {
               `${isError ? '任务失败' : '任务完成'}：${updated.title}`,
             ),
             isError
-              ? stderrText.trim().slice(0, 120) || tr('Execution failed', '执行出错')
+              ? detail.slice(0, 120) || tr('Execution failed', '执行出错')
               : tr('Antigravity finished replying', 'Antigravity 已完成回复'),
           );
         }
@@ -2030,7 +2054,7 @@ process.stdout.write(JSON.stringify({ mtimeMs: stat.mtimeMs, size: stat.size, co
     // Keep stdin open after exec so killing local ssh cleanly sends EOF and terminates remote agy.
     const launcher = [
       'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:$PATH"',
-      `exec node -e "const fs=require('fs'),os=require('os'),cp=require('child_process');const cfg=JSON.parse(Buffer.from(process.argv[1],'base64').toString('utf8'));let cwd=cfg.cwd||os.homedir();if(cwd.startsWith('~'))cwd=os.homedir()+cwd.slice(1);if(!fs.existsSync(cwd))cwd=os.homedir();const p=cp.spawn(cfg.bin,cfg.args,{cwd,stdio:['ignore','inherit','inherit']});process.stdin.resume();process.stdin.on('end',()=>{try{p.kill('SIGTERM')}catch{}});p.on('error',(e)=>{console.error(e.message);process.exit(1)});p.on('exit',(c,s)=>{process.exit(c??(s?1:0))});" "${payloadB64}"`,
+      `exec node -e "const fs=require('fs'),os=require('os'),cp=require('child_process');const cfg=JSON.parse(Buffer.from(process.argv[1],'base64').toString('utf8'));${REMOTE_CWD_CHECK};const p=cp.spawn(cfg.bin,cfg.args,{cwd,stdio:['ignore','inherit','inherit']});process.stdin.resume();process.stdin.on('end',()=>{try{p.kill('SIGTERM')}catch{}});p.on('error',(e)=>{console.error(e.message);process.exit(1)});p.on('exit',(c,s)=>{process.exit(c??(s?1:0))});" "${payloadB64}"`,
       '',
     ].join('\n');
 

@@ -189,6 +189,9 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ interaction, onReply
         </div>
       )}
 
+      {interaction.kind === 'file_approval' && !files.some((file) => file.diff?.trim()) && (
+        <div className="approval-reason">{t('Diff unavailable for this request', '本次审批暂无可用差异')}</div>
+      )}
       {files.length > 0 && (
         <div className="approval-files" aria-label={t('Affected file changes', '涉及的文件改动')}>
           {files.map((file, idx) => (

@@ -59,7 +59,6 @@ interface ChatViewProps {
   loadingHistory: boolean;
   refreshingHistory?: boolean;
   writerLocked?: boolean;
-  hasPendingLockedPrompt?: boolean;
   forking?: boolean;
   cloudAsrAvailable: boolean;
   prefs: UserPreferences;
@@ -67,7 +66,7 @@ interface ChatViewProps {
   onBack: () => void;
   onRefreshHistory?: () => void;
   onRetryLocked?: () => void;
-  onForkSession?: () => void;
+  onForkSession?: (resend?: boolean) => void;
   onDismissLock?: () => void;
   onSendText: (
     text: string,
@@ -409,7 +408,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   loadingHistory,
   refreshingHistory = false,
   writerLocked = false,
-  hasPendingLockedPrompt = false,
   forking = false,
   cloudAsrAvailable,
   prefs,
@@ -1132,23 +1130,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
             {onRetryLocked && (
               <button type="button" className="writer-lock-btn ghost" onClick={onRetryLocked}>
                 <RefreshCw size={13} />
-                <span>{hasPendingLockedPrompt ? t('Retry Send', '重试发送') : t('Retry', '重试')}</span>
+                <span>{t('Retry Send', '重试发送')}</span>
               </button>
             )}
             {onForkSession && (
               <button
                 type="button"
                 className="writer-lock-btn primary"
-                onClick={onForkSession}
+                onClick={() => onForkSession(true)}
                 disabled={forking}
               >
                 <GitBranch size={13} />
                 <span>
                   {forking
                     ? t('Forking...', '正在创建分支...')
-                    : hasPendingLockedPrompt
-                      ? t('Fork & Send', '创建分支并发送')
-                      : t('Fork Session', '创建聊天分支')}
+                    : t('Fork & Send', '创建分支并发送')}
                 </span>
               </button>
             )}
@@ -1156,6 +1152,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
 
+      {session.provider === 'antigravity' && (
+        <div className="approval-reason">
+          {t('Uses the host CLI permission settings. Review blocked actions on the host.',
+             '遵循主机上的 CLI 权限设置。需审批的操作请在主机上处理。')}
+        </div>
+      )}
       <VoiceComposer
         baseUrl={baseUrl}
         token={token}

@@ -4,6 +4,7 @@ import {
   makeSessionKey,
   type ChatMessage,
   type ClaudePermissionMode,
+  type ClientMessage,
   type InteractionReply,
   type InteractionRequest,
   type MessageAttachment,
@@ -12,13 +13,15 @@ import {
   type ServerMessage,
   type SessionSummary,
 } from '@deskpilot/protocol';
+import { PromptRequests } from './lib/promptRequests';
 import { ChatView } from './components/ChatView';
 import { PairingScreen } from './components/PairingScreen';
 import { SessionList } from './components/SessionList';
 import { ExitConfirmation, type ExitConfirmationMode } from './components/ExitConfirmation';
 import { SettingsModal } from './components/SettingsModal';
 import { LocaleProvider, resolveUiLocale, tr } from './lib/i18n';
-import { establishAuthCookie, markSameOriginCookieReady } from './lib/media';
+import { establishAuthCookie } from './lib/media';
+import { TicketPreview, redeemPreview, revokePreview, type PreviewGrant } from './components/TicketPreview';
 import { fireBrowserNotification } from './lib/notifications';
 import { hasConnectionPage, installExitGuard } from './lib/exitGuard';
 import {
@@ -94,9 +97,12 @@ export const App: React.FC = () => {
 
     // 2. Restore previously saved host (defer if redeeming a jump ticket first without existing host)
     const hosts = loadSavedHosts();
+    if (jumpTicket) return hosts.find((host) => host.baseUrl === window.location.origin) || null;
     const activeId = getActiveHostId();
     return hosts.find((h) => h.id === activeId) || hosts[0] || null;
   });
+  const [previewGrant, setPreviewGrant] = useState<PreviewGrant | null>(null);
+  const redemption = useRef<Promise<PreviewGrant> | null>(null);
   const [redeemingTicket, setRedeemingTicket] = useState<boolean>(() =>
     Boolean(initialJumpTicketRef.current),
   );
@@ -171,9 +177,12 @@ export const App: React.FC = () => {
   const refreshTimeoutRef = useRef<number | null>(null);
   const historyRefreshTimeoutRef = useRef<number | null>(null);
   const lastAutoRefreshAtRef = useRef<number>(0);
-  const lastSentPromptByKeyRef = useRef<
-    Record<string, { prompt: string; attachments?: MessageAttachment[] }>
-  >({});
+  const prompts = useMemo(
+    () => new PromptRequests(),
+    [activeHost?.id, activeHost?.baseUrl, activeHost?.token],
+  );
+  const sendToBridge = (msg: ClientMessage) =>
+    clientRef.current?.send(msg) ?? false;
 
   const requestRefreshSessions = useCallback((silent = false) => {
     const client = clientRef.current;
@@ -450,8 +459,11 @@ export const App: React.FC = () => {
           const key = makeSessionKey(msg.interaction.provider, msg.interaction.sessionId);
           setInteractionsByKey((prev) => {
             const list = prev[key] || [];
-            if (list.some((i) => i.id === msg.interaction.id)) return prev;
-            return { ...prev, [key]: [...list, msg.interaction] };
+            // A late diff updates the same approval without moving its buttons.
+            const index = list.findIndex((item) => item.id === msg.interaction.id);
+            const next = [...list];
+            next[index === -1 ? next.length : index] = msg.interaction;
+            return { ...prev, [key]: next };
           });
           break;
         }
@@ -489,16 +501,13 @@ export const App: React.FC = () => {
           break;
         }
         case 'ack': {
-          if (msg.ok && activeKeyRef.current) {
-            const k = activeKeyRef.current;
-            setWriterLockedByKey((prev) => (prev[k] ? { ...prev, [k]: false } : prev));
-          }
+          prompts.settle(msg);
           break;
         }
         case 'error': {
           setForkingKey(null);
-          if (msg.code === 'codex_writer_locked' && msg.provider && msg.sessionId) {
-            const lockedKey = makeSessionKey(msg.provider, msg.sessionId);
+          const lockedKey = prompts.settle(msg);
+          if (lockedKey) {
             setWriterLockedByKey((prev) => ({ ...prev, [lockedKey]: true }));
             if (activeKeyRef.current !== lockedKey) {
               showToast({
@@ -520,78 +529,40 @@ export const App: React.FC = () => {
         }
       }
     },
-    [activeHost, selectSession, sessions, showToast, unsubscribeKey],
+    [activeHost, prompts, selectSession, sessions, showToast, unsubscribeKey],
   );
 
   messageHandlerRef.current = handleServerMessage;
 
-  // Redeem one-time short-lived jump ticket from push notification links (e.g. Feishu WebView)
+  // Share a single redemption across React StrictMode effect replays.
   useEffect(() => {
     const ticket = initialJumpTicketRef.current;
     if (!ticket) return;
-    initialJumpTicketRef.current = null;
     let cancelled = false;
-
-    fetch(`${window.location.origin}/api/auth/redeem-ticket`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ticket }),
-    })
-      .then(async (res) => {
-        const json = (await res.json().catch(() => ({}))) as {
-          ok?: boolean;
-          token?: string;
-          hostName?: string;
-          sessionKey?: string;
-          error?: string;
-        };
-        if (!res.ok || !json.token) {
-          throw new Error(json.error || tr('Jump ticket expired', '跳转票据已失效'));
-        }
-        return json;
-      })
-      .then((data) => {
-        if (cancelled) return;
-        markSameOriginCookieReady(window.location.origin);
-        if (data.sessionKey) {
-          pendingDeepLinkSessionRef.current = data.sessionKey;
-        }
-        const profile: SavedHost = {
-          id: `host-${Date.now()}`,
-          name: data.hostName || window.location.hostname || 'DeskPilot Host',
-          baseUrl: normalizeBaseUrl(window.location.origin),
-          token: data.token!,
-          lastConnectedAt: Date.now(),
-        };
-        const updated = saveHostProfile(profile);
-        setSavedHosts(updated);
-        setConnError(undefined);
-        setActiveHost(profile);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        // If this browser already had a valid saved host, keep it quietly; otherwise show reason
-        if (!activeHost) {
-          setConnError(
-            err instanceof Error
-              ? err.message
-              : tr('Jump ticket expired. Please scan the QR code again.', '跳转票据已失效，请重新扫码'),
-          );
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setRedeemingTicket(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
+    redemption.current ??= redeemPreview(ticket);
+    redemption.current.then((grant) => {
+      if (cancelled) return;
+      pendingDeepLinkSessionRef.current = grant.sessionKey;
+      if (activeHost) revokePreview(grant);
+      else setPreviewGrant(grant);
+    }).catch(() => {
+      if (!cancelled && !activeHost) {
+        setConnError(tr('Link expired. Please pair again.', '跳转票据已失效，请重新配对。'));
+      }
+    }).finally(() => {
+      if (cancelled) return;
+      initialJumpTicketRef.current = null;
+      redemption.current = null;
+      setRedeemingTicket(false);
+    });
+    return () => { cancelled = true; };
   }, []);
 
   // Manage WebSocket connection lifecycle
   useEffect(() => {
-    if (!activeHost) {
+    setWriterLockedByKey({});
+    setInteractionsByKey({});
+    if (!activeHost || redeemingTicket) {
       clientRef.current?.dispose();
       clientRef.current = null;
       setPhase('disconnected');
@@ -636,7 +607,7 @@ export const App: React.FC = () => {
       setForkingKey(null);
       client.dispose();
     };
-  }, [activeHost?.id, activeHost?.baseUrl, activeHost?.token]);
+  }, [activeHost?.id, activeHost?.baseUrl, activeHost?.token, redeemingTicket]);
 
   // Silently sync sessions & active chat history when returning to the app / foreground tab
   useEffect(() => {
@@ -885,7 +856,7 @@ export const App: React.FC = () => {
 
       if (routed.action === 'new_session') {
         const provider = routed.provider || activeSession.provider;
-        handleCreateSession(provider, defaultCwd || activeSession.cwd, routed.prompt);
+        handleCreateSession(provider, activeSession.cwd, routed.prompt, activeSession.remoteHost);
         showToast({
           title: tr('Voice New Session', '语音新建会话'),
           body: tr(`Creating a new ${provider} session`, `正在创建 ${provider} 会话`),
@@ -896,21 +867,9 @@ export const App: React.FC = () => {
     }
 
     const key = makeSessionKey(activeSession.provider, activeSession.id);
-    const normalizedAttachments = attachments && attachments.length > 0 ? attachments : undefined;
-    lastSentPromptByKeyRef.current[key] = {
-      prompt: text,
-      attachments: normalizedAttachments,
-    };
-    setWriterLockedByKey((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
-
-    clientRef.current?.send({
-      type: 'prompt.send',
-      provider: activeSession.provider,
-      sessionId: activeSession.id,
-      prompt: text,
-      cwd: activeSession.cwd,
-      attachments: normalizedAttachments,
-    });
+    if (prompts.send(activeSession, { prompt: text, attachments }, sendToBridge)) {
+      setWriterLockedByKey((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
+    }
   };
 
   const handleRefreshActiveHistory = () => {
@@ -931,34 +890,16 @@ export const App: React.FC = () => {
   };
 
   const handleRetryLockedSession = () => {
-    if (!activeSession || !activeSessionKey) return;
-    setWriterLockedByKey((prev) => ({ ...prev, [activeSessionKey]: false }));
-    const draft = lastSentPromptByKeyRef.current[activeSessionKey];
-    if (draft && (draft.prompt.trim() || draft.attachments?.length)) {
-      clientRef.current?.send({
-        type: 'prompt.send',
-        provider: activeSession.provider,
-        sessionId: activeSession.id,
-        prompt: draft.prompt,
-        cwd: activeSession.cwd,
-        attachments: draft.attachments,
-      });
+    if (activeSession && activeSessionKey && prompts.retry(activeSession, sendToBridge)) {
+      setWriterLockedByKey((prev) => ({ ...prev, [activeSessionKey]: false }));
     }
   };
 
-  const handleForkActiveSession = () => {
-    if (!activeSession || !activeSessionKey) return;
-    const draft = lastSentPromptByKeyRef.current[activeSessionKey];
-    delete lastSentPromptByKeyRef.current[activeSessionKey];
-    setWriterLockedByKey((prev) => ({ ...prev, [activeSessionKey]: false }));
+  const handleForkActiveSession = (resend = false) => {
+    if (!activeSession || !activeSessionKey || forkingKey) return;
+    if (!prompts.fork(activeSession, sendToBridge, resend)) return;
+    if (resend) setWriterLockedByKey((prev) => ({ ...prev, [activeSessionKey]: false }));
     setForkingKey(activeSessionKey);
-    clientRef.current?.send({
-      type: 'session.fork',
-      provider: activeSession.provider,
-      sessionId: activeSession.id,
-      prompt: draft?.prompt,
-      attachments: draft?.attachments,
-    });
   };
 
   const handleCancelTurn = () => {
@@ -994,7 +935,10 @@ export const App: React.FC = () => {
   const resolvedLang = resolveUiLocale(prefs.locale);
 
   const renderContent = () => {
-    if (redeemingTicket && !activeHost) {
+    if (previewGrant) {
+      return <TicketPreview grant={previewGrant} onPair={() => setPreviewGrant(null)} />;
+    }
+    if (redeemingTicket) {
       return (
         <div className="pairing-page">
           <div className="pairing-card">
@@ -1104,11 +1048,6 @@ export const App: React.FC = () => {
           loadingHistory={loadingHistoryKey === activeSessionKey}
           refreshingHistory={refreshingHistoryKey === activeSessionKey}
           writerLocked={Boolean(activeSessionKey && writerLockedByKey[activeSessionKey])}
-          hasPendingLockedPrompt={Boolean(
-            activeSessionKey &&
-              (lastSentPromptByKeyRef.current[activeSessionKey]?.prompt.trim() ||
-                lastSentPromptByKeyRef.current[activeSessionKey]?.attachments?.length),
-          )}
           forking={forkingKey === activeSessionKey}
           cloudAsrAvailable={cloudAsrProvider !== 'none'}
           prefs={prefs}
@@ -1122,6 +1061,7 @@ export const App: React.FC = () => {
           onForkSession={handleForkActiveSession}
           onDismissLock={() => {
             if (!activeSessionKey) return;
+            prompts.dismiss(activeSessionKey);
             setWriterLockedByKey((prev) => ({ ...prev, [activeSessionKey]: false }));
           }}
           onSendText={(t, fromVoice, cmdRoute, attachments) =>

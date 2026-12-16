@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { PROTOCOL_VERSION, type ServerMessage } from '@deskpilot/protocol';
 import { DemoAdapter } from '../adapters/demo.js';
+import type { AgentAdapter } from '../adapters/types.js';
 import { SessionHub } from '../hub.js';
+import { JumpTicketStore } from '../security.js';
 import { detectSystemLocale, getBridgeLocale, setBridgeLocale } from '../i18n.js';
 import { startBridgeServer, type BridgeServerHandle } from '../server.js';
 
@@ -44,6 +46,70 @@ function waitForMessage(
 }
 
 describe('Bridge server & SessionHub E2E', () => {
+  it('limits push previews to one read-only session until revocation or original expiry', async () => {
+    let now = 100;
+    const tickets = new JumpTicketStore({ nowFn: () => now, defaultTtlMs: 1000 });
+    const demo = new DemoAdapter();
+    const token = 'dummy-admin-token';
+    const config = { token, hostName: 'test', defaultCwd: process.cwd(), port: 0, createdAt: '' };
+    hubHandle = new SessionHub({ ...config, adapters: [demo] });
+    await hubHandle.start();
+    const other = await demo.createSession({ cwd: '/other' });
+    serverHandle = await startBridgeServer({
+      config, network: { ip: '127.0.0.1', mode: 'localhost', allLanIps: [] },
+      hub: hubHandle, ticketStore: tickets,
+    });
+    const address = serverHandle.httpServer.address();
+    if (!address || typeof address === 'string') throw Error('Missing HTTP address');
+    const base = 'http://127.0.0.1:' + address.port;
+    const sessionKey = 'demo:demo-welcome-session';
+    const redeem = (ticket: string) => fetch(base + '/api/auth/redeem-ticket', {
+      method: 'POST', body: JSON.stringify({ ticket }),
+    });
+    expect((await redeem(tickets.issue().ticket)).status).toBe(401);
+    const issued = tickets.issue({ sessionKey });
+    now += 900;
+    const response = await redeem(issued.ticket);
+    expect(response.headers.has('set-cookie')).toBe(false);
+    expect(response.headers.get('cache-control')).toContain('no-store');
+    const grant = await response.json();
+    expect(grant).toEqual({ ok: true, sessionKey, previewToken: expect.any(String), expiresAt: 1100 });
+    expect(grant.previewToken).not.toBe(token);
+    expect((await redeem(issued.ticket)).status).toBe(401);
+    const read = (path: string, bearer = grant.previewToken, method = 'GET') => fetch(base + path, {
+      headers: { Authorization: 'Bearer ' + bearer }, method,
+    });
+    const preview = await read('/api/session-preview?sessionId=' + other.id);
+    expect(await preview.json()).toEqual({
+      title: (await demo.getHistory('demo-welcome-session')).session.title, status: 'idle',
+      messages: [{ role: 'assistant', content: expect.any(String) }],
+    });
+    for (const path of ['/api/pair-info', '/pair', '/api/notifications/config', '/api/files/preview']) {
+      expect((await read(path)).status).toBe(401);
+    }
+    expect((await read('/api/auth/session', grant.previewToken, 'POST')).status).toBe(401);
+    const ws = new WebSocket(base.replace('http:', 'ws:') + '/ws');
+    await new Promise<void>((resolve) => ws.once('open', resolve));
+    const denied = waitForMessage(ws, () => true);
+    ws.send(JSON.stringify({ type: 'hello', token: grant.previewToken, protocolVersion: PROTOCOL_VERSION }));
+    expect(await denied).toMatchObject({ type: 'error', code: 'unauthorized' });
+    ws.close();
+    now += 100;
+    expect((await read('/api/session-preview')).status).toBe(401);
+    const next = await (await redeem(tickets.issue({ sessionKey }).ticket)).json();
+    expect((await read('/api/session-preview/close', next.previewToken, 'POST')).ok).toBe(true);
+    expect((await read('/api/session-preview', next.previewToken)).status).toBe(401);
+    expect((await read('/api/pair-info', token)).ok).toBe(true);
+    const delayed = await (await redeem(tickets.issue({ sessionKey }).ticket)).json();
+    const getHistory = demo.getHistory.bind(demo);
+    demo.getHistory = async (id) => {
+      const history = await getHistory(id);
+      now += 1000;
+      return history;
+    };
+    expect((await read('/api/session-preview', delayed.previewToken)).status).toBe(401);
+  });
+
   it('enforces token auth, streams responses, and completes approval workflow', async () => {
     const token = 'test-secret-token-12345';
     const port = 13890 + Math.floor(Math.random() * 500);
@@ -133,7 +199,7 @@ describe('Bridge server & SessionHub E2E', () => {
   it('calls watchSession on first subscribe and unwatchSession when last client unsubscribes', async () => {
     const watched: string[] = [];
     const unwatched: string[] = [];
-    const demo = new DemoAdapter();
+    const demo: AgentAdapter = new DemoAdapter();
     demo.watchSession = (id) => watched.push(id);
     demo.unwatchSession = (id) => unwatched.push(id);
 
@@ -186,7 +252,7 @@ describe('Bridge server & SessionHub E2E', () => {
   });
 
   it('auto-broadcasts session list changes in background and handles session.fork & structured error codes', async () => {
-    const demo = new DemoAdapter();
+    const demo: AgentAdapter = new DemoAdapter();
     let sessionsSnapshot = await demo.listSessions();
     let hideSession = false;
     const origList = demo.listSessions.bind(demo);

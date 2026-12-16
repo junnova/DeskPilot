@@ -9,7 +9,7 @@ const MAX_ACTIVE_TICKETS = 200;
  * Constant-time token comparison using SHA-256 digests so token length is never leaked.
  */
 export function timingSafeTokenEqual(candidate: string, expected: string): boolean {
-  if (!candidate || !expected) return false;
+  if (typeof candidate !== 'string' || !candidate || !expected) return false;
   const a = crypto.createHash('sha256').update(candidate, 'utf8').digest();
   const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
   return crypto.timingSafeEqual(a, b);
@@ -29,6 +29,7 @@ export interface JumpTicketRecord {
  */
 export class JumpTicketStore {
   private readonly tickets = new Map<string, JumpTicketRecord>();
+  private readonly previews = new Map<string, { sessionKey: string; expiresAt: number }>();
   private readonly defaultTtlMs: number;
   private readonly nowFn: () => number;
 
@@ -56,7 +57,7 @@ export class JumpTicketStore {
   }
 
   redeem(rawTicket: string): JumpTicketRecord | null {
-    const ticket = (rawTicket || '').trim();
+    const ticket = typeof rawTicket === 'string' ? rawTicket.trim() : '';
     if (!ticket) return null;
     this.pruneExpired();
     const record = this.tickets.get(ticket);
@@ -69,6 +70,28 @@ export class JumpTicketStore {
     return record;
   }
 
+  redeemForPreview(ticket: string) {
+    const record = this.redeem(ticket);
+    if (!record?.sessionKey) return null;
+    const { sessionKey, expiresAt } = record;
+    if (this.previews.size >= MAX_ACTIVE_TICKETS) {
+      const oldest = this.previews.keys().next().value;
+      if (oldest) this.previews.delete(oldest);
+    }
+    const previewToken = crypto.randomBytes(24).toString('base64url');
+    this.previews.set(previewToken, { sessionKey, expiresAt });
+    return { previewToken, sessionKey, expiresAt };
+  }
+
+  getPreviewSession(token: string): string | undefined {
+    this.pruneExpired();
+    return this.previews.get(token)?.sessionKey;
+  }
+
+  revokePreview(token: string): void {
+    this.previews.delete(token);
+  }
+
   size(): number {
     this.pruneExpired();
     return this.tickets.size;
@@ -76,6 +99,9 @@ export class JumpTicketStore {
 
   private pruneExpired(): void {
     const now = this.nowFn();
+    for (const [token, grant] of this.previews) {
+      if (grant.expiresAt <= now) this.previews.delete(token);
+    }
     for (const [k, rec] of this.tickets.entries()) {
       if (rec.expiresAt <= now) {
         this.tickets.delete(k);

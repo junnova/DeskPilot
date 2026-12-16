@@ -6,6 +6,7 @@ import type {
   ProviderStatus,
   ServerMessage,
   ServerNotificationKind,
+  SessionPreview,
   SessionSummary,
 } from '@deskpilot/protocol';
 import type { AdapterEvents, AgentAdapter } from './adapters/types.js';
@@ -192,6 +193,23 @@ export class SessionHub {
     return Array.from(this.adapters.values()).map((a) => a.getStatus());
   }
 
+  async getSessionPreview(key: string): Promise<SessionPreview> {
+    const sep = key.indexOf(':');
+    const provider = key.slice(0, sep) as ProviderId;
+    const sessionId = key.slice(sep + 1);
+    if (sep < 1 || !sessionId) throw new Error('Invalid preview target');
+    const { session, messages } = await this.requireAdapter(provider).getHistory(sessionId);
+    if (session.id !== sessionId || session.provider !== provider) throw new Error('Session mismatch');
+    const visible: SessionPreview['messages'] = [];
+    for (let i = messages.length - 1; i >= 0 && visible.length < 10; i--) {
+      const { role, content, sessionId: owner } = messages[i];
+      if (owner === sessionId && (role === 'user' || role === 'assistant')) {
+        visible.unshift({ role, content: content.slice(0, 8000) });
+      }
+    }
+    return { title: session.title, status: session.status, messages: visible };
+  }
+
   async listAllSessions(
     providerFilter?: ProviderId,
     limit = 150,
@@ -367,9 +385,22 @@ export class SessionHub {
         }
         case 'session.create': {
           const adapter = this.requireAdapter(msg.provider);
+          const status = adapter.getStatus();
+          const remoteHost = msg.remoteHost === undefined ? undefined : msg.remoteHost?.trim() || '';
+          const allowed = remoteHost === undefined
+            ? status.capabilities.createLocalSession !== false
+            : !!remoteHost && status.sshHosts?.some(
+                (h) => h.alias === remoteHost && h.connected && h.writable === true,
+              );
+          if (!status.available || !status.capabilities.createSession || !allowed) {
+            throw new Error(tr('Selected host is unavailable or read-only.', '所选主机不可用或为只读。'));
+          }
+          if (msg.cwd !== undefined && !msg.cwd?.trim()) {
+            throw new Error(tr('Choose a working directory.', '请选择工作目录。'));
+          }
           const session = await adapter.createSession({
-            cwd: msg.cwd?.trim() || (msg.remoteHost ? undefined : this.defaultCwd),
-            remoteHost: msg.remoteHost?.trim() || undefined,
+            cwd: msg.cwd?.trim() || (remoteHost ? undefined : this.defaultCwd),
+            remoteHost,
             prompt: msg.prompt,
             model: msg.model,
             reasoningEffort: msg.reasoningEffort,

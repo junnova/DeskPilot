@@ -20,14 +20,6 @@ const TEXT_PREVIEW_EXT_REGEX =
 
 const cookieAuthenticatedOrigins = new Set<string>();
 
-export function markSameOriginCookieReady(baseUrl: string): void {
-  try {
-    cookieAuthenticatedOrigins.add(new URL(baseUrl).origin);
-  } catch {
-    // ignore
-  }
-}
-
 export async function establishAuthCookie(baseUrl: string, token: string): Promise<boolean> {
   if (typeof window === 'undefined') return false;
   try {

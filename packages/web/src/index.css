@@ -1630,6 +1630,21 @@ a {
 }
 
 /* Pairing Page */
+.pairing-page.ticket-preview {
+  height: 100%;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+.ticket-preview article {
+  white-space: pre-wrap;
+  line-height: 1.55;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.ticket-preview article strong {
+  font-size: 12px;
+  color: var(--text-muted);
+}
 .pairing-page {
   min-height: 100%;
   display: flex;

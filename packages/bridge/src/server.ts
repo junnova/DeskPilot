@@ -208,7 +208,7 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
           return;
         }
         const body = await readJsonBody<{ ticket?: string }>(req);
-        const record = ticketStore.redeem(body.ticket || '');
+        const record = ticketStore.redeemForPreview(body.ticket || '');
         if (!record) {
           rateLimiter.recordFailure(clientIp);
           sendJson(res, 401, {
@@ -221,13 +221,37 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
           return;
         }
         rateLimiter.recordSuccess(clientIp);
-        res.setHeader('Set-Cookie', buildAuthCookieHeader(config.token, isRequestSecure(req)));
-        sendJson(res, 200, {
-          ok: true,
-          token: config.token,
-          hostName: config.hostName,
-          sessionKey: record.sessionKey,
-        });
+        res.setHeader('Cache-Control', 'no-store');
+        sendJson(res, 200, { ok: true, ...record });
+        return;
+      }
+
+      // Preview credentials only work here. Never fall back to an ambient admin cookie.
+      if ((pathname === '/api/session-preview' && req.method === 'GET') ||
+          (pathname === '/api/session-preview/close' && req.method === 'POST')) {
+        res.setHeader('Cache-Control', 'no-store');
+        const auth = req.headers.authorization || '';
+        const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+        const key = ticketStore.getPreviewSession(token);
+        if (!key) {
+          sendJson(res, 401, { error: 'Preview expired' });
+          return;
+        }
+        if (req.method === 'POST') {
+          ticketStore.revokePreview(token);
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+        try {
+          const preview = await hub.getSessionPreview(key);
+          if (ticketStore.getPreviewSession(token) !== key) {
+            sendJson(res, 401, { error: 'Preview expired' });
+            return;
+          }
+          sendJson(res, 200, preview);
+        } catch {
+          sendJson(res, 404, { error: 'Preview unavailable' });
+        }
         return;
       }
 
@@ -261,6 +285,7 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
 
       if (pathname === '/api/pair-info' && req.method === 'GET') {
         if (!requireAuth(req, res)) return;
+        res.setHeader('Cache-Control', 'no-store');
         const pairUrl = getPairUrl();
         const wsUrl = getWsUrl();
         const qrSvg = await QRCode.toString(pairUrl, { type: 'svg', margin: 1 });
@@ -558,8 +583,18 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
       if (label) currentNetworkLabel = label;
     },
     async close() {
-      await new Promise<void>((resolve) => wss.close(() => resolve()));
-      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      const wsClosed = new Promise<void>((resolve) => wss.close(() => resolve()));
+      const httpClosed = new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      for (const client of wss.clients) client.close(1001, 'Server shutting down');
+      const deadline = setTimeout(() => {
+        for (const client of wss.clients) client.terminate();
+        httpServer.closeAllConnections();
+      }, 2000);
+      try {
+        await Promise.all([wsClosed, httpClosed]);
+      } finally {
+        clearTimeout(deadline);
+      }
     },
   };
 }

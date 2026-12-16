@@ -153,7 +153,7 @@ export function saveNotificationConfig(
  * Builds a clean deep link into a specific DeskPilot session without embedding
  * the long-lived bearer token into third-party push payloads.
  * Optionally attaches a short-lived single-use jump ticket so in-app browsers
- * (like Feishu / WeChat WebView) can auto-authenticate seamlessly on first tap.
+ * (like Feishu / WeChat WebView) can preview this session without pairing.
  */
 export function buildSessionDeepLink(
   baseUrl: string,
@@ -419,7 +419,7 @@ export class ExternalNotifier {
     }
     const sessionKey =
       input.provider && input.sessionId ? `${input.provider}:${input.sessionId}` : undefined;
-    const ticket = this.issueJumpTicket ? this.issueJumpTicket(sessionKey) : undefined;
+    const ticket = sessionKey ? this.issueJumpTicket?.(sessionKey) : undefined;
     const baseForLink = input.overrideUrl || this.getBaseUrl();
     const payload: NotificationDispatchPayload = {
       kind: input.kind,
@@ -458,16 +458,15 @@ export class ExternalNotifier {
         ),
       );
     }
-    const ticket = this.issueJumpTicket ? this.issueJumpTicket() : undefined;
     const payload: NotificationDispatchPayload = {
       kind: 'test',
       title: tr('Test Push Succeeded', '测试推送成功'),
       body: tr(
-        'Off-screen push alerts are ready. Tap the link to open DeskPilot without re-entering your token.',
-        '离屏推送通道已打通，点击下方链接即可免输令牌直达 DeskPilot。',
+        'Off-screen push alerts are ready. Open DeskPilot on your paired device.',
+        '离屏推送通道已打通，请在已配对的设备上打开 DeskPilot。',
       ),
       hostName: this.hostName,
-      url: buildSessionDeepLink(this.getBaseUrl(), undefined, undefined, ticket),
+      url: buildSessionDeepLink(this.getBaseUrl()),
       createdAt: Date.now(),
     };
     await this.dispatchRequest(targetConfig, payload);

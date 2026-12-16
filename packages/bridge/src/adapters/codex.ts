@@ -1,4 +1,5 @@
 import { type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,6 +29,7 @@ import {
 } from '../media.js';
 import {
   getCliVersion,
+  requireLocalDirectory,
   resolveCliBinary,
   spawnResolvedCli,
   type ResolvedCli,
@@ -57,6 +59,7 @@ interface PendingRpc {
 }
 
 interface PendingCodexInteraction {
+  fileItemId?: string;
   requestId: string | number;
   method: string;
   interaction: InteractionRequest;
@@ -331,8 +334,9 @@ export class CodexEndpoint {
   private readonly sessions = new Map<string, SessionSummary>();
   private readonly preferredModel = new Map<string, string>();
   private readonly preferredEffort = new Map<string, string>();
-  private readonly recentFileChangesByItem = new Map<string, ToolFileChange[]>();
-  private readonly recentFileChangesByThread = new Map<string, ToolFileChange[]>();
+  private readonly fileChangesByTurn = new Map<string, Map<string, ToolFileChange[]>>();
+  private instanceId = '';
+  private interactionSequence = 0;
   private readonly activeTurns = new Map<string, string>();
   private readonly activeTurnStartedAt = new Map<string, number>();
   private readonly lastTurnDurationMs = new Map<string, number>();
@@ -380,36 +384,57 @@ export class CodexEndpoint {
     if (this.recyclePromise) {
       await this.recyclePromise;
     }
+    if (this.disposed) throw new Error('Codex endpoint disposed');
     if (this.connected && this.proc) return;
     if (this.startPromise) return this.startPromise;
+    if (this.proc) this.closeProcess(new Error('Codex initialization failed'));
 
-    this.startPromise = this.startAppServer().finally(() => {
-      this.startPromise = null;
+    const start = this.startAppServer().finally(() => {
+      if (this.startPromise === start) this.startPromise = null;
     });
-    return this.startPromise;
+    this.startPromise = start;
+    return start;
+  }
+
+  private retireProcess(error: Error): void {
+    this.proc = null;
+    this.startPromise = null;
+    this.connected = false;
+    this.resumedThreads.clear();
+    this.threadsHoldingLock.clear();
+    this.fileChangesByTurn.clear();
+    this.cancelScheduledRecycle();
+    for (const timer of this.releaseLockTimers.values()) clearTimeout(timer);
+    this.releaseLockTimers.clear();
+    for (const rpc of this.pendingRpc.values()) {
+      clearTimeout(rpc.timer);
+      rpc.reject(error);
+    }
+    this.pendingRpc.clear();
+    const affected = new Set(this.activeTurns.keys());
+    this.activeTurns.clear();
+    this.activeTurnStartedAt.clear();
+    for (const [id, { interaction }] of this.pendingInteractions) {
+      affected.add(decodeCodexSessionId(interaction.sessionId).rawThreadId);
+      this.events?.onInteractionResolved('codex', interaction.sessionId, id);
+    }
+    this.pendingInteractions.clear();
+    for (const id of affected) this.refreshSessionStatus(id, 'error');
+  }
+
+  private closeProcess(error: Error): void {
+    const old = this.proc;
+    this.retireProcess(error);
+    if (!old) return;
+    this.closingProcs.add(old);
+    try { old.stdin?.end(); } catch { /* already closed */ }
+    try { old.kill(); } catch { /* already exited */ }
   }
 
   async forceReconnect(): Promise<void> {
+    if (this.recyclePromise) await this.recyclePromise;
     if (this.disposed) return;
-    if (this.proc) {
-      const old = this.proc;
-      this.closingProcs.add(old);
-      this.proc = null;
-      this.connected = false;
-      this.resumedThreads.clear();
-      this.threadsHoldingLock.clear();
-      try {
-        old.stdin?.end();
-      } catch {
-        // ignore
-      }
-      try {
-        old.kill();
-      } catch {
-        // ignore
-      }
-    }
-    this.connected = false;
+    this.closeProcess(new Error('Codex connection replaced'));
     this.lastError = undefined;
     await this.ensureStarted();
   }
@@ -421,34 +446,7 @@ export class CodexEndpoint {
     for (const rawId of Array.from(this.watchers.keys())) {
       this.unwatchThread(rawId);
     }
-    for (const t of this.releaseLockTimers.values()) {
-      clearTimeout(t);
-    }
-    this.releaseLockTimers.clear();
-    this.cancelScheduledRecycle();
-    for (const [, p] of this.pendingRpc) {
-      clearTimeout(p.timer);
-      p.reject(new Error(`Codex endpoint (${this.key}) disposed`));
-    }
-    this.pendingRpc.clear();
-    this.pendingInteractions.clear();
-    this.resumedThreads.clear();
-    this.threadsHoldingLock.clear();
-    if (this.proc) {
-      const procToClose = this.proc;
-      this.closingProcs.add(procToClose);
-      this.proc = null;
-      try {
-        procToClose.stdin?.end();
-      } catch {
-        // ignore
-      }
-      try {
-        procToClose.kill();
-      } catch {
-        // ignore
-      }
-    }
+    this.closeProcess(new Error(`Codex endpoint (${this.key}) disposed`));
   }
 
   async listSessions(limit = 100): Promise<SessionSummary[]> {
@@ -755,10 +753,7 @@ export class CodexEndpoint {
 
     this.recycling = true;
     this.closingProcs.add(oldProc);
-    this.proc = null;
-    this.connected = false;
-    this.resumedThreads.clear();
-    this.threadsHoldingLock.clear();
+    this.retireProcess(new Error('Codex standby recycled'));
 
     try {
       await new Promise<void>((resolve) => {
@@ -969,7 +964,8 @@ export class CodexEndpoint {
 
   async respondInteraction(reply: InteractionReply): Promise<void> {
     const entry = this.pendingInteractions.get(reply.interactionId);
-    if (!entry) {
+    if (!entry || entry.interaction.sessionId !== reply.sessionId || reply.provider !== 'codex' ||
+        !this.connected || !this.proc?.stdin?.writable) {
       throw new Error(`Interaction ${reply.interactionId} is no longer pending.`);
     }
 
@@ -1089,12 +1085,14 @@ export class CodexEndpoint {
 
   private async startAppServer(): Promise<void> {
     const child = this.spawnFactory();
+    this.instanceId = randomUUID();
     this.proc = child;
     this.resumedThreads.clear();
     this.threadsHoldingLock.clear();
 
     const rl = readline.createInterface({ input: child.stdout!, crlfDelay: Infinity });
     rl.on('line', (line) => {
+      if (this.proc !== child) return;
       const trimmed = line.trim();
       if (!trimmed) return;
       try {
@@ -1122,19 +1120,9 @@ export class CodexEndpoint {
         return;
       }
       const wasConnected = this.connected;
-      this.connected = false;
-      this.proc = null;
-      this.resumedThreads.clear();
-      this.threadsHoldingLock.clear();
-      for (const [, p] of this.pendingRpc) {
-        clearTimeout(p.timer);
-        p.reject(
-          new Error(
-            `codex app-server (${this.key}) exited (code=${code})${stderrBuf ? `: ${stderrBuf.trim().slice(-160)}` : ''}`,
-          ),
-        );
-      }
-      this.pendingRpc.clear();
+      this.retireProcess(new Error(
+        `codex app-server (${this.key}) exited (code=${code})${stderrBuf ? `: ${stderrBuf.trim().slice(-160)}` : ''}`,
+      ));
       if (wasConnected && !this.disposed) {
         this.lastError = tr(
           `codex (${this.key}) disconnected (code=${code}); will reconnect on next action`,
@@ -1155,6 +1143,7 @@ export class CodexEndpoint {
       },
       this.remoteHost ? 18_000 : 15_000,
     );
+    if (this.proc !== child) throw new Error('Codex connection replaced');
     this.writeJson({ method: 'initialized' });
     this.connected = true;
     this.lastError = undefined;
@@ -1251,7 +1240,7 @@ export class CodexEndpoint {
     const rawThreadId = String(params.threadId || '');
     const publicSessionId = encodeCodexSessionId(this.remoteHost, rawThreadId);
     const turnId = params.turnId ? String(params.turnId) : undefined;
-    const interactionId = `codex-req-${this.key}-${req.id}`;
+    const interactionId = `codex-req-${this.instanceId}-${++this.interactionSequence}`;
 
     if (req.method === 'item/commandExecution/requestApproval') {
       const command = params.command ? String(params.command) : undefined;
@@ -1294,10 +1283,8 @@ export class CodexEndpoint {
             diff: c.diff,
           }))
         : undefined;
-      const files =
-        filesFromParams ||
-        (itemId ? this.recentFileChangesByItem.get(itemId) : undefined) ||
-        this.recentFileChangesByThread.get(rawThreadId);
+      const files = filesFromParams ||
+        this.fileChangesByTurn.get(JSON.stringify([rawThreadId, turnId]))?.get(itemId);
       const interaction: InteractionRequest = {
         id: interactionId,
         sessionId: publicSessionId,
@@ -1317,7 +1304,7 @@ export class CodexEndpoint {
         files,
         createdAt: Date.now(),
       };
-      this.registerPendingInteraction(rawThreadId, req.id, req.method, interaction);
+      this.registerPendingInteraction(rawThreadId, req.id, req.method, interaction, itemId);
       return;
     }
 
@@ -1366,8 +1353,10 @@ export class CodexEndpoint {
     requestId: string | number,
     method: string,
     interaction: InteractionRequest,
+    fileItemId?: string,
   ): void {
-    this.pendingInteractions.set(interaction.id, { requestId, method, interaction });
+    this.resolveServerRequest(requestId);
+    this.pendingInteractions.set(interaction.id, { requestId, method, interaction, fileItemId });
     this.events?.onInteractionRequested(interaction);
     this.refreshSessionStatus(rawThreadId);
     const sessionTitle = this.sessions.get(rawThreadId)?.title || tr('Codex Session', 'Codex 会话');
@@ -1473,6 +1462,13 @@ export class CodexEndpoint {
         const rawThreadId = String(p.threadId || '');
         const publicSessionId = encodeCodexSessionId(this.remoteHost, rawThreadId);
         const turn = p.turn as CodexTurnRaw | undefined;
+        this.fileChangesByTurn.delete(JSON.stringify([rawThreadId, turn?.id]));
+        for (const [id, { interaction }] of this.pendingInteractions) {
+          if (turn?.id && interaction.sessionId === publicSessionId && interaction.turnId === turn.id) {
+            this.pendingInteractions.delete(id);
+            this.events?.onInteractionResolved('codex', publicSessionId, id);
+          }
+        }
         this.activeTurns.delete(rawThreadId);
         const prevStart = this.activeTurnStartedAt.get(rawThreadId);
         this.activeTurnStartedAt.delete(rawThreadId);
@@ -1526,11 +1522,19 @@ export class CodexEndpoint {
             kind: typeof c.kind === 'string' ? c.kind : c.kind?.type,
             diff: c.diff,
           }));
-          if (item.id) {
-            this.recentFileChangesByItem.set(item.id, mappedFiles);
-          }
-          if (rawThreadId) {
-            this.recentFileChangesByThread.set(rawThreadId, mappedFiles);
+          if (rawThreadId && turnId && item.id) {
+            const key = JSON.stringify([rawThreadId, turnId]);
+            const items = this.fileChangesByTurn.get(key) ?? new Map<string, ToolFileChange[]>();
+            items.set(item.id, mappedFiles);
+            this.fileChangesByTurn.set(key, items);
+            for (const pending of this.pendingInteractions.values()) {
+              const approval = pending.interaction;
+              if (pending.fileItemId === item.id && approval.sessionId === publicSessionId &&
+                  approval.turnId === turnId && !approval.files?.some((file) => file.diff?.trim())) {
+                pending.interaction = { ...pending.interaction, files: mappedFiles };
+                this.events?.onInteractionRequested(pending.interaction);
+              }
+            }
           }
         }
         const msg = this.mapThreadItemToMessage(
@@ -1580,17 +1584,19 @@ export class CodexEndpoint {
         break;
       }
       case 'serverRequest/resolved': {
-        const requestId = p.requestId;
-        const key = `codex-req-${this.key}-${requestId}`;
-        const existing = this.pendingInteractions.get(key);
-        if (existing) {
-          this.pendingInteractions.delete(key);
-          this.events?.onInteractionResolved('codex', existing.interaction.sessionId, key);
-          const { rawThreadId } = decodeCodexSessionId(existing.interaction.sessionId);
-          this.refreshSessionStatus(rawThreadId);
-        }
+        this.resolveServerRequest(p.requestId);
         break;
       }
+    }
+  }
+
+  private resolveServerRequest(requestId: unknown): void {
+    for (const [key, entry] of this.pendingInteractions) {
+      if (entry.requestId !== requestId) continue;
+      this.pendingInteractions.delete(key);
+      this.events?.onInteractionResolved('codex', entry.interaction.sessionId, key);
+      this.refreshSessionStatus(decodeCodexSessionId(entry.interaction.sessionId).rawThreadId);
+      return;
     }
   }
 
@@ -2029,7 +2035,8 @@ export class CodexAdapter implements AgentAdapter {
         streaming: true,
         approvals: true,
         userInput: true,
-        createSession: true,
+        createSession: localConnected || connectedSsh.length > 0,
+        createLocalSession: localConnected,
         cancelTurn: true,
         resumeSession: true,
       },
@@ -2114,11 +2121,11 @@ export class CodexAdapter implements AgentAdapter {
       return sshEp.createSession(options);
     }
     if (!this.localEndpoint) {
-      const firstSsh = this.sshEndpoints.values().next().value;
-      if (firstSsh) return firstSsh.createSession(options);
-      throw new Error('Codex CLI is not installed.');
+      throw new Error(tr('Select an SSH host. Local Codex is unavailable.', '本机 Codex 不可用，请选择 SSH 主机。'));
     }
-    return this.localEndpoint.createSession(options);
+    return this.localEndpoint.createSession({
+      ...options, cwd: requireLocalDirectory(options.cwd || process.cwd()),
+    });
   }
 
   async forkSession(
@@ -2152,14 +2159,6 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   async respondInteraction(reply: InteractionReply): Promise<void> {
-    if (this.localEndpoint?.hasInteraction(reply.interactionId)) {
-      return this.localEndpoint.respondInteraction(reply);
-    }
-    for (const ep of this.sshEndpoints.values()) {
-      if (ep.hasInteraction(reply.interactionId)) {
-        return ep.respondInteraction(reply);
-      }
-    }
     const { endpoint } = this.resolveEndpointForSession(reply.sessionId);
     return endpoint.respondInteraction(reply);
   }

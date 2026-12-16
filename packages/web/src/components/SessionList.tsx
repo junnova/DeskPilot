@@ -26,6 +26,7 @@ import type {
 } from '@deskpilot/protocol';
 import { tr, useI18n, type UiLocale } from '../lib/i18n';
 import type { GroupMode } from '../lib/preferences';
+import { canCreateOn, getSessionTarget } from '../lib/sessionTargets';
 import type { ConnectionPhase } from '../lib/wsClient';
 
 interface SessionListProps {
@@ -465,25 +466,12 @@ export const SessionList: React.FC<SessionListProps> = ({
     presetRemoteHost?: string,
     presetProvider?: ProviderId,
   ) => {
-    const supportsSsh = (id: ProviderId) => id === 'codex' || id === 'antigravity';
-    let preferred: ProviderId;
-    if (presetRemoteHost) {
-      if (filterProvider !== 'all' && supportsSsh(filterProvider)) {
-        preferred = filterProvider;
-      } else if (presetProvider && supportsSsh(presetProvider)) {
-        preferred = presetProvider;
-      } else {
-        preferred = availableProviders.find((p) => supportsSsh(p.id))?.id || 'codex';
-      }
-    } else {
-      preferred =
-        (filterProvider !== 'all' && availableProviders.find((p) => p.id === filterProvider)?.id) ||
-        availableProviders[0]?.id ||
-        'codex';
-    }
+    const matching = availableProviders.filter((p) => canCreateOn(p, presetRemoteHost));
+    const preferred = (filterProvider !== 'all' && matching.find((p) => p.id === filterProvider)?.id)
+      || presetProvider || matching[0]?.id || availableProviders[0]?.id || 'codex';
     setNewProvider(preferred);
     syncDefaultsForProvider(preferred);
-    setNewCwd(presetCwd || defaultCwd);
+    setNewCwd(presetCwd || (presetRemoteHost ? '~' : defaultCwd));
     setNewRemoteHost(presetRemoteHost);
     setNewPrompt('');
     setDrawerOpen(false);
@@ -491,14 +479,21 @@ export const SessionList: React.FC<SessionListProps> = ({
     setCreating(true);
   };
 
+  const remoteTargets = new Set(availableProviders.flatMap((p) =>
+    (p.sshHosts ?? []).filter((h) => canCreateOn(p, h.alias)).map((h) => h.alias),
+  ));
+  const target = getSessionTarget(
+    availableProviders.find((p) => p.id === newProvider), newRemoteHost, newCwd,
+  );
+
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const canUseRemote = newProvider === 'codex' || newProvider === 'antigravity';
+    if (!target) return;
     onCreateSession(
-      newProvider,
-      newCwd.trim() || defaultCwd,
+      target.provider,
+      target.cwd,
       newPrompt.trim() || undefined,
-      canUseRemote ? newRemoteHost : undefined,
+      target.remoteHost,
       newModel.trim() || undefined,
       newEffort.trim() || undefined,
     );
@@ -1250,12 +1245,33 @@ export const SessionList: React.FC<SessionListProps> = ({
             </div>
             <form className="modal-form" onSubmit={handleCreateSubmit}>
               <label>
+                <span>{t('Execution host', '执行主机')}</span>
+                <select
+                  className="modal-select"
+                  value={newRemoteHost ?? ''}
+                  onChange={(e) => {
+                    const host = e.target.value || undefined;
+                    setNewRemoteHost(host);
+                    setNewCwd(host ? '~' : defaultCwd);
+                  }}
+                >
+                  <option value="">{t('Local', '本机')}</option>
+                  {newRemoteHost && !remoteTargets.has(newRemoteHost) && (
+                    <option disabled value={newRemoteHost}>SSH · {newRemoteHost}</option>
+                  )}
+                  {[...remoteTargets].map((host) => (
+                    <option key={host} value={host}>SSH · {host}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
                 <span>{t('Select Agent', '选择 Agent')}</span>
                 <div className="provider-radio-grid">
                   {availableProviders.map((p) => (
                     <button
                       key={p.id}
                       type="button"
+                      disabled={!canCreateOn(p, newRemoteHost)}
                       className={`radio-card ${newProvider === p.id ? 'active' : ''}`}
                       onClick={() => {
                         setNewProvider(p.id);
@@ -1329,7 +1345,7 @@ export const SessionList: React.FC<SessionListProps> = ({
 
               <label>
                 <span>
-                  {newRemoteHost && (newProvider === 'codex' || newProvider === 'antigravity')
+                  {newRemoteHost
                     ? t(`SSH (${newRemoteHost}) Remote Directory (cwd)`, `SSH (${newRemoteHost}) 远端项目目录（cwd）`)
                     : t('Working Directory (cwd)', '电脑项目工作目录（cwd）')}
                 </span>
@@ -1352,11 +1368,14 @@ export const SessionList: React.FC<SessionListProps> = ({
                 />
               </label>
 
+              {!target && newCwd.trim() && (
+                <span role="alert">{t('Select an available agent and writable host.', '请选择可用的 Agent 和可写主机。')}</span>
+              )}
               <div className="modal-actions">
                 <button type="button" className="btn-ghost" onClick={() => setCreating(false)}>
                   {t('Cancel', '取消')}
                 </button>
-                <button type="submit" className="btn-primary">
+                <button type="submit" className="btn-primary" disabled={!target}>
                   {t('Start Session', '立即启动')}
                 </button>
               </div>

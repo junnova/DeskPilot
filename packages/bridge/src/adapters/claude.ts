@@ -29,6 +29,8 @@ import {
   getCliVersion,
   resolveCliBinary,
   spawnResolvedCli,
+  requireLocalDirectory,
+  REMOTE_CWD_CHECK,
   type ResolvedCli,
 } from '../utils/cliSpawn.js';
 
@@ -660,6 +662,7 @@ export class ClaudeAdapter implements AgentAdapter {
         approvals: true,
         userInput: true,
         createSession: localAvailable || reachableRemotes.some((h) => Boolean(h.claudePath)),
+        createLocalSession: localAvailable,
         cancelTurn: true,
         resumeSession: true,
       },
@@ -778,7 +781,7 @@ export class ClaudeAdapter implements AgentAdapter {
       id: sessionId,
       provider: this.id,
       title: options.prompt?.trim().slice(0, 60) || tr('New Claude Session', '新 Claude 会话'),
-      cwd: options.cwd || process.cwd(),
+      cwd: requireLocalDirectory(options.cwd || process.cwd()),
       status: 'idle',
       createdAt: now,
       updatedAt: now,
@@ -927,7 +930,8 @@ export class ClaudeAdapter implements AgentAdapter {
     }
 
     const existing = this.sessions.get(sessionId);
-    const cwd = options?.cwd || existing?.cwd || (remoteHost ? '~' : process.cwd());
+    const requestedCwd = options?.cwd || existing?.cwd || (remoteHost ? '~' : process.cwd());
+    const cwd = remoteHost ? requestedCwd : requireLocalDirectory(requestedCwd);
     const now = Date.now();
     const attachments = options?.attachments?.length ? options.attachments : undefined;
     const displayText = prompt.trim();
@@ -1232,7 +1236,8 @@ export class ClaudeAdapter implements AgentAdapter {
       stderrText += chunk.toString('utf8');
     });
 
-    child.on('exit', (code, signal) => {
+    // SSH can still be flushing the remote directory error when it exits.
+    child.on('close', (code, signal) => {
       this.activeProcs.delete(sessionId);
       const isError = code !== 0 && !signal;
       if (
@@ -1854,7 +1859,7 @@ console.log(JSON.stringify(out));
     // Run remote node directly as SSH remote command so stdin/stdout pipe cleanly 1:1 to remote `claude`
     const remoteCmd = [
       'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:$PATH"',
-      `exec node -e "const fs=require('fs'),os=require('os'),cp=require('child_process');const cfg=JSON.parse(Buffer.from(process.argv[1],'base64').toString('utf8'));let cwd=cfg.cwd||os.homedir();if(cwd.startsWith('~'))cwd=os.homedir()+cwd.slice(1);if(!fs.existsSync(cwd))cwd=os.homedir();const p=cp.spawn(cfg.bin,cfg.args,{cwd,stdio:['inherit','inherit','inherit']});p.on('error',(e)=>{console.error(e.message);process.exit(1)});p.on('exit',(c,s)=>{process.exit(c??(s?1:0))});" "${payloadB64}"`,
+      `exec node -e "const fs=require('fs'),os=require('os'),cp=require('child_process');const cfg=JSON.parse(Buffer.from(process.argv[1],'base64').toString('utf8'));${REMOTE_CWD_CHECK};const p=cp.spawn(cfg.bin,cfg.args,{cwd,stdio:['inherit','inherit','inherit']});p.on('error',(e)=>{console.error(e.message);process.exit(1)});p.on('exit',(c,s)=>{process.exit(c??(s?1:0))});" "${payloadB64}"`,
     ].join('; ');
 
     return spawnResolvedCli(this.sshBin!, buildSshBaseArgs(hostState.spec, remoteCmd), {

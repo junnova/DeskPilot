@@ -1,13 +1,35 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildPushRequest,
   buildSessionDeepLink,
   DEFAULT_NOTIFICATION_CONFIG,
+  ExternalNotifier,
   sanitizeNotificationConfig,
   shouldDispatchNotification,
 } from '../notifier.js';
 
 describe('external notifier', () => {
+  it('issues preview tickets only for notifications bound to a session', async () => {
+    const issueJumpTicket = vi.fn(() => 'preview-ticket');
+    const notifier = new ExternalNotifier({
+      hostName: 'test', getBaseUrl: () => 'https://test.invalid', issueJumpTicket,
+      initialConfig: sanitizeNotificationConfig({
+        enabled: true, channel: 'bark', endpoint: 'https://test.invalid/push', onTurnCompleted: true,
+      }),
+    });
+    const dispatchRequest = vi.fn(async () => {});
+    Object.assign(notifier, { dispatchRequest });
+    const content = { title: 'done', body: 'sample' };
+    await notifier.sendTest();
+    await notifier.notify({ kind: 'tunnel_recovered', ...content }, false);
+    expect(dispatchRequest).toHaveBeenCalledTimes(2);
+    expect(issueJumpTicket).not.toHaveBeenCalled();
+    await notifier.notify({ kind: 'turn_completed', ...content, provider: 'claude', sessionId: 'ssh::dev::1' }, false);
+    expect(issueJumpTicket).toHaveBeenCalledExactlyOnceWith('claude:ssh::dev::1');
+    expect(dispatchRequest).toHaveBeenLastCalledWith(expect.anything(),
+      expect.objectContaining({ url: expect.stringContaining('ticket=preview-ticket') }));
+  });
+
   it('builds safe deep links without leaking bearer tokens', () => {
     expect(buildSessionDeepLink('https://home.example.com/', 'codex', 'thread-123')).toBe(
       'https://home.example.com/?session=codex%3Athread-123',

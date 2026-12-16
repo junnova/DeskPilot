@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
+import type { InteractionRequest } from '@deskpilot/protocol';
 import {
   CodexEndpoint,
   parseCodexTokenUsage,
@@ -165,6 +166,110 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void
     await new Promise((r) => setTimeout(r, 15));
   }
 }
+
+describe('Codex approval isolation', () => {
+  function setup() {
+    const processes: FakeAppServer[] = [];
+    const requests: InteractionRequest[] = [];
+    const resolved: string[] = [];
+    const endpoint = new CodexEndpoint({
+      spawnFactory() {
+        const server = new FakeAppServer();
+        processes.push(server);
+        return server as unknown as ChildProcess;
+      },
+      events: {
+        onInteractionRequested: (req) => requests.push(req),
+        onInteractionResolved: (_provider, _session, id) => resolved.push(id),
+        onNotification() {}, onStatusChange() {}, onSessionUpdated() {},
+        onMessageDelta() {}, onMessageUpsert() {},
+      },
+    });
+    function request(threadId: string, server = processes.at(-1)!) {
+      server.stdout.write(JSON.stringify({
+        id: 41, method: 'item/fileChange/requestApproval',
+        params: { threadId, turnId: 'new', itemId: 'edit' },
+      }) + '\n');
+    }
+    return { endpoint, processes, requests, resolved, request };
+  }
+
+  it.each(['reconnect', 'exit'])('invalidates old requests and turns on %s', async (mode) => {
+    const { endpoint, processes, requests, resolved, request } = setup();
+    try {
+      await endpoint.ensureStarted();
+      processes[0].sendNotification('turn/started', { threadId: 'a', turn: { id: 'new' } });
+      request('a');
+      const old = requests[0].id;
+      if (mode === 'exit') {
+        processes[0].emit('exit', 1);
+        await endpoint.ensureStarted();
+      } else await endpoint.forceReconnect();
+      expect(resolved).toEqual([old]);
+      expect(endpoint.hasInteraction(old)).toBe(false);
+      expect((await endpoint.getHistory('a')).session.activeTurnId).toBeUndefined();
+      request('late', processes[0]);
+      request('b');
+      expect(requests).toHaveLength(2);
+      const current = requests[1].id;
+      expect(current).not.toBe(old);
+      const replies: unknown[] = [];
+      processes[1].stdin.on('data', (chunk) => replies.push(JSON.parse(chunk.toString())));
+      const reply = { provider: 'codex', sessionId: 'a', interactionId: old, decision: 'decline' } as const;
+      await expect(endpoint.respondInteraction(reply)).rejects.toThrow();
+      await expect(endpoint.respondInteraction({ ...reply, interactionId: current })).rejects.toThrow();
+      expect(replies).toEqual([]);
+      await endpoint.respondInteraction({ ...reply, sessionId: 'b', interactionId: current });
+      expect(replies).toEqual([{ id: 41, result: { decision: 'decline' } }]);
+    } finally {
+      await endpoint.dispose();
+    }
+  });
+
+  it('shows only matching diffs, including when the item arrives after the approval', async () => {
+    const { endpoint, processes, requests, resolved, request } = setup();
+    try {
+      await endpoint.ensureStarted();
+      const change = (threadId: string, turnId: string, id: string, path: string) =>
+        processes[0].sendNotification('item/started', {
+          threadId, turnId, item: { id, type: 'fileChange', changes: [{ path, diff: '+test' }] },
+        });
+      change('a', 'old', 'edit', 'old.md');
+      change('b', 'new', 'edit', 'other.md');
+      change('a', 'new', 'different', 'wrong.md');
+      request('a');
+      expect(requests[0].files).toBeUndefined();
+      change('a', 'new', 'edit', 'correct.md');
+      expect(requests[1]).toMatchObject({ id: requests[0].id, files: [{ path: 'correct.md' }] });
+      processes[0].sendNotification('serverRequest/resolved', { requestId: 41 });
+      expect(resolved).toEqual([requests[0].id]);
+      request('b');
+      expect(requests[2].files?.[0].path).toBe('other.md');
+      expect(requests[2].id).not.toBe(requests[0].id);
+    } finally {
+      await endpoint.dispose();
+    }
+  });
+
+  it('retires approvals on turn completion even if the next request reuses the RPC ID', async () => {
+    const { endpoint, processes, requests, resolved, request } = setup();
+    try {
+      await endpoint.ensureStarted();
+      request('a');
+      processes[0].sendNotification('turn/completed', {
+        threadId: 'a', turn: { id: 'new', status: 'completed' },
+      });
+      expect(resolved).toEqual([requests[0].id]);
+      request('a');
+      await expect(endpoint.respondInteraction({
+        provider: 'codex', sessionId: 'a', interactionId: requests[0].id, decision: 'accept',
+      })).rejects.toThrow();
+      expect(endpoint.hasInteraction(requests[1].id)).toBe(true);
+    } finally {
+      await endpoint.dispose();
+    }
+  });
+});
 
 describe('CodexEndpoint writer-lock release', () => {
   it('recycles idle app-server process when thread/unsubscribe leaves thread loaded', async () => {

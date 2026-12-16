@@ -14,6 +14,8 @@ export interface ProviderCapabilities {
   approvals: boolean;
   userInput: boolean;
   createSession: boolean;
+  /** False for providers available only through SSH. */
+  createLocalSession?: boolean;
   cancelTurn: boolean;
   resumeSession: boolean;
 }
@@ -79,6 +81,13 @@ export interface ToolFileChange {
   path: string;
   kind?: string;
   diff?: string;
+}
+
+/** Read-only push preview. No file paths, attachment handles or approval controls. */
+export interface SessionPreview {
+  title: string;
+  status: SessionStatus;
+  messages: { role: 'user' | 'assistant'; content: string }[];
 }
 
 export interface ToolCallInfo {

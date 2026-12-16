@@ -1,6 +1,24 @@
 import { spawn, execFileSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { tr } from '../i18n.js';
+
+export function requireLocalDirectory(cwd: string): string {
+  const dir = cwd === '~' ? os.homedir() :
+    /^~[\\/]/.test(cwd) ? path.join(os.homedir(), cwd.slice(2)) : cwd;
+  if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(tr(`Working directory not found: ${cwd}`, `工作目录不存在：${cwd}`));
+  }
+  return dir;
+}
+
+// Embedded in both SSH launchers. Never run a task in a substitute workspace.
+export const REMOTE_CWD_CHECK = [
+  "let cwd=cfg.cwd",
+  "if(cwd==='~'||cwd.startsWith('~/'))cwd=os.homedir()+cwd.slice(1)",
+  "if(fs.statSync(cwd,{throwIfNoEntry:false})?.isDirectory()!==true){console.error('Working directory not found: '+cwd);process.exit(1)}",
+].join(';');
 
 export interface ResolvedCli {
   command: string;
