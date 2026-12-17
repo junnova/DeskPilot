@@ -5,8 +5,6 @@ import type {
   ProviderId,
   ProviderStatus,
   ServerMessage,
-  ServerNotificationKind,
-  SessionPreview,
   SessionSummary,
 } from '@deskpilot/protocol';
 import type { AdapterEvents, AgentAdapter } from './adapters/types.js';
@@ -14,6 +12,38 @@ import { timingSafeTokenEqual as constantTimeTokenEqual } from './security.js';
 import { syncClientLocale, tr } from './i18n.js';
 
 const PROTOCOL_VERSION = 1 as const;
+
+function cleanMarkdownForSummary(input: string): string {
+  return input
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*([-*_])\1{2,}\s*$/gm, '')
+    .replace(/^\s*[*+]\s+/gm, '- ')
+    .replace(/(\*\*|__|~~|`)/g, '')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+}
+
+export function summarizeNotificationReply(raw: string, maxChars = 280): string | undefined {
+  const normalized = (raw || '').replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return undefined;
+
+  const withoutCodeBlocks = normalized
+    .replace(/```[\s\S]*?```/g, '\n')
+    .replace(/```[\s\S]*$/g, '\n');
+  let cleaned = cleanMarkdownForSummary(withoutCodeBlocks);
+  if (!cleaned) {
+    cleaned = cleanMarkdownForSummary(normalized.replace(/^```[^\n]*$/gm, ''));
+  }
+  if (!cleaned) return undefined;
+  if (cleaned.length <= maxChars) return cleaned;
+  return `${cleaned.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
 
 function makeSessionKey(provider: ProviderId, sessionId: string): string {
   return `${provider}:${sessionId}`;
@@ -36,15 +66,6 @@ export interface ClientSink {
   close(code?: number, reason?: string): void;
 }
 
-export interface ExternalNotifyEvent {
-  kind: ServerNotificationKind;
-  provider: ProviderId;
-  sessionId: string;
-  title: string;
-  body: string;
-  hasActiveClients: boolean;
-}
-
 export interface SessionHubOptions {
   token: string;
   hostName: string;
@@ -52,8 +73,6 @@ export interface SessionHubOptions {
   adapters: AgentAdapter[];
   /** Periodic session-list diff interval in ms while >=1 client is connected. Default 12000; 0 disables. */
   sessionSyncIntervalMs?: number;
-  /** Optional hook invoked whenever an adapter emits a task/approval notification. */
-  onExternalNotify?: (event: ExternalNotifyEvent) => void;
 }
 
 export class SessionHub {
@@ -63,18 +82,17 @@ export class SessionHub {
   private readonly hostName: string;
   private readonly defaultCwd: string;
   private readonly sessionSyncIntervalMs: number;
-  private readonly onExternalNotify?: (event: ExternalNotifyEvent) => void;
   private syncTimer: NodeJS.Timeout | null = null;
   private syncInFlight = false;
   private lastListLimit = 150;
   private lastListFingerprint = '';
+  private readonly latestAssistantReplies = new Map<string, { messageId: string; content: string }>();
 
   constructor(options: SessionHubOptions) {
     this.token = options.token;
     this.hostName = options.hostName;
     this.defaultCwd = options.defaultCwd;
     this.sessionSyncIntervalMs = options.sessionSyncIntervalMs ?? 12_000;
-    this.onExternalNotify = options.onExternalNotify;
     for (const adapter of options.adapters) {
       this.adapters.set(adapter.id, adapter);
     }
@@ -105,6 +123,11 @@ export class SessionHub {
         });
       },
       onMessageUpsert: (provider: ProviderId, sessionId: string, message: ChatMessage) => {
+        if (message.role === 'assistant') {
+          this.rememberAssistantReply(provider, sessionId, message.id, message.content, false);
+        } else if (message.role === 'user') {
+          this.latestAssistantReplies.delete(makeSessionKey(provider, sessionId));
+        }
         this.broadcastToSession(provider, sessionId, {
           type: 'message.upsert',
           provider,
@@ -113,6 +136,9 @@ export class SessionHub {
         });
       },
       onMessageDelta: (provider, sessionId, messageId, role, delta, turnId) => {
+        if (role === 'assistant' && delta) {
+          this.rememberAssistantReply(provider, sessionId, messageId, delta, true);
+        }
         this.broadcastToSession(provider, sessionId, {
           type: 'message.delta',
           provider,
@@ -138,22 +164,24 @@ export class SessionHub {
         });
       },
       onNotification: (kind, provider, sessionId, title, body) => {
+        let effectiveBody = body;
+        if (kind === 'turn_completed') {
+          const key = makeSessionKey(provider, sessionId);
+          const latest = this.latestAssistantReplies.get(key);
+          this.latestAssistantReplies.delete(key);
+          const summary = latest ? summarizeNotificationReply(latest.content) : undefined;
+          if (summary) {
+            effectiveBody = summary;
+          }
+        }
         this.broadcast({
           type: 'notification',
           kind,
           provider,
           sessionId,
           title,
-          body,
+          body: effectiveBody,
           createdAt: Date.now(),
-        });
-        this.onExternalNotify?.({
-          kind,
-          provider,
-          sessionId,
-          title,
-          body,
-          hasActiveClients: this.hasAuthenticatedClients(),
         });
       },
     };
@@ -189,25 +217,29 @@ export class SessionHub {
     );
   }
 
-  getProviderStatuses(): ProviderStatus[] {
-    return Array.from(this.adapters.values()).map((a) => a.getStatus());
+  private rememberAssistantReply(
+    provider: ProviderId,
+    sessionId: string,
+    messageId: string,
+    content: string,
+    append: boolean,
+  ): void {
+    const key = makeSessionKey(provider, sessionId);
+    const prev = this.latestAssistantReplies.get(key);
+    const nextContent = (
+      append && prev && prev.messageId === messageId ? prev.content + content : content
+    ).slice(0, 8000);
+    if (!nextContent.trim()) return;
+    this.latestAssistantReplies.delete(key);
+    this.latestAssistantReplies.set(key, { messageId, content: nextContent });
+    if (this.latestAssistantReplies.size > 200) {
+      const oldest = this.latestAssistantReplies.keys().next().value;
+      if (oldest) this.latestAssistantReplies.delete(oldest);
+    }
   }
 
-  async getSessionPreview(key: string): Promise<SessionPreview> {
-    const sep = key.indexOf(':');
-    const provider = key.slice(0, sep) as ProviderId;
-    const sessionId = key.slice(sep + 1);
-    if (sep < 1 || !sessionId) throw new Error('Invalid preview target');
-    const { session, messages } = await this.requireAdapter(provider).getHistory(sessionId);
-    if (session.id !== sessionId || session.provider !== provider) throw new Error('Session mismatch');
-    const visible: SessionPreview['messages'] = [];
-    for (let i = messages.length - 1; i >= 0 && visible.length < 10; i--) {
-      const { role, content, sessionId: owner } = messages[i];
-      if (owner === sessionId && (role === 'user' || role === 'assistant')) {
-        visible.unshift({ role, content: content.slice(0, 8000) });
-      }
-    }
-    return { title: session.title, status: session.status, messages: visible };
+  getProviderStatuses(): ProviderStatus[] {
+    return Array.from(this.adapters.values()).map((a) => a.getStatus());
   }
 
   async listAllSessions(
@@ -466,6 +498,7 @@ export class SessionHub {
         }
         case 'prompt.send': {
           const adapter = this.requireAdapter(msg.provider);
+          this.latestAssistantReplies.delete(makeSessionKey(msg.provider, msg.sessionId));
           this.subscribeClient(client, msg.provider, msg.sessionId);
           await adapter.sendPrompt(msg.sessionId, msg.prompt, {
             cwd: msg.cwd,

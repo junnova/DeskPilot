@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   AuthRateLimiter,
   buildAuthCookieHeader,
-  JumpTicketStore,
   parseCookies,
   resolveAllowedCorsOrigin,
   timingSafeTokenEqual,
@@ -14,26 +13,6 @@ describe('security primitives', () => {
     expect(timingSafeTokenEqual('secret-token-123', 'secret-token-124')).toBe(false);
     expect(timingSafeTokenEqual('short', 'much-longer-token')).toBe(false);
     expect(timingSafeTokenEqual('', 'token')).toBe(false);
-  });
-
-  it('issues single-use jump tickets that expire after TTL', () => {
-    let now = 1_000_000;
-    const store = new JumpTicketStore({ defaultTtlMs: 60_000, nowFn: () => now });
-
-    const issued = store.issue({ sessionKey: 'codex:abc' });
-    expect(issued.ticket.length).toBeGreaterThan(16);
-
-    // First redemption succeeds
-    const redeemed = store.redeem(issued.ticket);
-    expect(redeemed?.sessionKey).toBe('codex:abc');
-
-    // Second redemption fails (one-time use)
-    expect(store.redeem(issued.ticket)).toBeNull();
-
-    // Expired ticket fails
-    const expiring = store.issue({ sessionKey: 'claude:xyz', ttlMs: 5_000 });
-    now += 6_000;
-    expect(store.redeem(expiring.ticket)).toBeNull();
   });
 
   it('rate-limits repeated auth failures and unlocks after window', () => {

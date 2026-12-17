@@ -2,8 +2,6 @@ import crypto from 'node:crypto';
 import type http from 'node:http';
 
 export const AUTH_COOKIE_NAME = 'deskpilot_auth';
-export const DEFAULT_JUMP_TICKET_TTL_MS = 15 * 60_000; // 15 minutes
-const MAX_ACTIVE_TICKETS = 200;
 
 /**
  * Constant-time token comparison using SHA-256 digests so token length is never leaked.
@@ -13,101 +11,6 @@ export function timingSafeTokenEqual(candidate: string, expected: string): boole
   const a = crypto.createHash('sha256').update(candidate, 'utf8').digest();
   const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
   return crypto.timingSafeEqual(a, b);
-}
-
-export interface JumpTicketRecord {
-  ticket: string;
-  sessionKey?: string;
-  createdAt: number;
-  expiresAt: number;
-}
-
-/**
- * Short-lived, single-use ticket store for off-screen push notifications.
- * Tickets are redeemed via POST /api/auth/redeem-ticket from client JS so
- * chat-app link preview crawlers (Feishu/Telegram/WeChat) never consume them.
- */
-export class JumpTicketStore {
-  private readonly tickets = new Map<string, JumpTicketRecord>();
-  private readonly previews = new Map<string, { sessionKey: string; expiresAt: number }>();
-  private readonly defaultTtlMs: number;
-  private readonly nowFn: () => number;
-
-  constructor(options?: { defaultTtlMs?: number; nowFn?: () => number }) {
-    this.defaultTtlMs = options?.defaultTtlMs ?? DEFAULT_JUMP_TICKET_TTL_MS;
-    this.nowFn = options?.nowFn ?? (() => Date.now());
-  }
-
-  issue(options?: { sessionKey?: string; ttlMs?: number }): JumpTicketRecord {
-    this.pruneExpired();
-    if (this.tickets.size >= MAX_ACTIVE_TICKETS) {
-      const oldestKey = this.tickets.keys().next().value;
-      if (oldestKey) this.tickets.delete(oldestKey);
-    }
-    const now = this.nowFn();
-    const ticket = crypto.randomBytes(18).toString('base64url');
-    const record: JumpTicketRecord = {
-      ticket,
-      sessionKey: options?.sessionKey,
-      createdAt: now,
-      expiresAt: now + (options?.ttlMs ?? this.defaultTtlMs),
-    };
-    this.tickets.set(ticket, record);
-    return record;
-  }
-
-  redeem(rawTicket: string): JumpTicketRecord | null {
-    const ticket = typeof rawTicket === 'string' ? rawTicket.trim() : '';
-    if (!ticket) return null;
-    this.pruneExpired();
-    const record = this.tickets.get(ticket);
-    if (!record) return null;
-    // Always consume on first valid redemption (one-time use)
-    this.tickets.delete(ticket);
-    if (record.expiresAt <= this.nowFn()) {
-      return null;
-    }
-    return record;
-  }
-
-  redeemForPreview(ticket: string) {
-    const record = this.redeem(ticket);
-    if (!record?.sessionKey) return null;
-    const { sessionKey, expiresAt } = record;
-    if (this.previews.size >= MAX_ACTIVE_TICKETS) {
-      const oldest = this.previews.keys().next().value;
-      if (oldest) this.previews.delete(oldest);
-    }
-    const previewToken = crypto.randomBytes(24).toString('base64url');
-    this.previews.set(previewToken, { sessionKey, expiresAt });
-    return { previewToken, sessionKey, expiresAt };
-  }
-
-  getPreviewSession(token: string): string | undefined {
-    this.pruneExpired();
-    return this.previews.get(token)?.sessionKey;
-  }
-
-  revokePreview(token: string): void {
-    this.previews.delete(token);
-  }
-
-  size(): number {
-    this.pruneExpired();
-    return this.tickets.size;
-  }
-
-  private pruneExpired(): void {
-    const now = this.nowFn();
-    for (const [token, grant] of this.previews) {
-      if (grant.expiresAt <= now) this.previews.delete(token);
-    }
-    for (const [k, rec] of this.tickets.entries()) {
-      if (rec.expiresAt <= now) {
-        this.tickets.delete(k);
-      }
-    }
-  }
 }
 
 interface FailureBucket {

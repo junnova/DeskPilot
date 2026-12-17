@@ -20,9 +20,7 @@ import { listenForStop } from './daemonControl.js';
 import { SessionHub } from './hub.js';
 import { applyBridgeLocaleOverride, getBridgeLocale, tr } from './i18n.js';
 import { cleanupExpiredUploads } from './media.js';
-import { ExternalNotifier } from './notifier.js';
-import { JumpTicketStore } from './security.js';
-import { startBridgeServer, type BridgeServerHandle } from './server.js';
+import { startBridgeServer } from './server.js';
 import {
   resolveCloudflaredBinary,
   startSupervisedTunnel,
@@ -276,14 +274,6 @@ async function main(): Promise<void> {
   if (enabled.has('gemini')) adapters.push(new GeminiAdapter());
   if (enabled.has('demo')) adapters.push(new DemoAdapter());
 
-  let serverRef: BridgeServerHandle | null = null;
-  const ticketStore = new JumpTicketStore();
-  const notifier = new ExternalNotifier({
-    hostName: config.hostName,
-    getBaseUrl: () => serverRef?.publicBaseUrl || '',
-    issueJumpTicket: (sessionKey) => ticketStore.issue({ sessionKey }).ticket,
-  });
-
   // Quietly prune uploaded attachments older than 14 days on startup
   void cleanupExpiredUploads()
     .then((res) => {
@@ -304,18 +294,6 @@ async function main(): Promise<void> {
     hostName: config.hostName,
     defaultCwd: config.defaultCwd,
     adapters,
-    onExternalNotify: (evt) => {
-      void notifier.notify(
-        {
-          kind: evt.kind,
-          title: evt.title,
-          body: evt.body,
-          provider: evt.provider,
-          sessionId: evt.sessionId,
-        },
-        evt.hasActiveClients,
-      );
-    },
   });
 
   const legacyConsole = isLegacyWindowsConsole();
@@ -331,11 +309,8 @@ async function main(): Promise<void> {
     config,
     network,
     hub,
-    notifier,
-    ticketStore,
     extraSshHosts: cli.sshHosts,
   });
-  serverRef = server;
 
   let tunnel: TunnelHandle | null = null;
   let control: ReturnType<typeof listenForStop> | undefined;
@@ -411,18 +386,6 @@ async function main(): Promise<void> {
               );
               qrcodeTerminal.generate(server.pairUrl, { small: !legacyConsole });
             }
-            void notifier.notify(
-              {
-                kind: 'tunnel_recovered',
-                title: tr('Tunnel Reconnected', '公网隧道已自动恢复'),
-                body: tr(
-                  `Temporary tunnel URL updated to ${publicUrl}. Tap to open.`,
-                  `临时隧道域名已更新为 ${publicUrl}，点击查看最新入口。`,
-                ),
-                overrideUrl: publicUrl,
-              },
-              false,
-            );
           } else {
             console.log(
               tr(

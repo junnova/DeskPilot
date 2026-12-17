@@ -1,7 +1,3 @@
-import type { NotificationPushConfig } from '@deskpilot/protocol';
-import { tr } from './i18n';
-import { normalizeBaseUrl } from './wsClient';
-
 export function canUseBrowserNotifications(): boolean {
   return typeof window !== 'undefined' && 'Notification' in window;
 }
@@ -81,60 +77,5 @@ function fallbackWindowNotification(title: string, body: string, onClick?: () =>
     }
   } catch {
     // ignore mobile browsers restricting Notification constructor
-  }
-}
-
-export async function fetchExternalPushConfig(
-  baseUrl: string,
-  token: string,
-): Promise<NotificationPushConfig | null> {
-  const res = await fetch(`${normalizeBaseUrl(baseUrl)}/api/notifications/config`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!res.ok) return null;
-  const json = (await res.json()) as { config?: NotificationPushConfig };
-  return json.config || null;
-}
-
-export async function saveExternalPushConfig(
-  baseUrl: string,
-  token: string,
-  config: Partial<NotificationPushConfig>,
-): Promise<NotificationPushConfig> {
-  const res = await fetch(`${normalizeBaseUrl(baseUrl)}/api/notifications/config`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(config),
-  });
-  const json = (await res.json()) as { config?: NotificationPushConfig; error?: string };
-  if (!res.ok || !json.config) {
-    throw new Error(
-      json.error || tr(`Failed to save push config (${res.status})`, `保存推送配置失败 (${res.status})`),
-    );
-  }
-  return json.config;
-}
-
-export async function sendTestExternalPush(
-  baseUrl: string,
-  token: string,
-  config?: Partial<NotificationPushConfig>,
-): Promise<void> {
-  const res = await fetch(`${normalizeBaseUrl(baseUrl)}/api/notifications/test`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(config || {}),
-  });
-  const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-  if (!res.ok) {
-    throw new Error(
-      json.error || tr(`Test push failed (${res.status})`, `测试推送失败 (${res.status})`),
-    );
   }
 }

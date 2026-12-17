@@ -21,7 +21,6 @@ import { ExitConfirmation, type ExitConfirmationMode } from './components/ExitCo
 import { SettingsModal } from './components/SettingsModal';
 import { LocaleProvider, resolveUiLocale, tr } from './lib/i18n';
 import { establishAuthCookie } from './lib/media';
-import { TicketPreview, redeemPreview, revokePreview, type PreviewGrant } from './components/TicketPreview';
 import { fireBrowserNotification } from './lib/notifications';
 import { hasConnectionPage, installExitGuard } from './lib/exitGuard';
 import {
@@ -52,7 +51,6 @@ interface ToastBanner {
 
 export const App: React.FC = () => {
   const pendingDeepLinkSessionRef = useRef<string | null>(null);
-  const initialJumpTicketRef = useRef<string | null>(null);
   const [savedHosts, setSavedHosts] = useState<SavedHost[]>(() => loadSavedHosts());
   const [activeHost, setActiveHost] = useState<SavedHost | null>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -60,12 +58,6 @@ export const App: React.FC = () => {
     if (deepSession) {
       pendingDeepLinkSessionRef.current = deepSession;
       params.delete('session');
-    }
-
-    const jumpTicket = params.get('ticket')?.trim();
-    if (jumpTicket) {
-      initialJumpTicketRef.current = jumpTicket;
-      params.delete('ticket');
     }
 
     // 1. Check URL query ?token=... (QR code one-scan auto-pairing)
@@ -89,23 +81,17 @@ export const App: React.FC = () => {
       return profile;
     }
 
-    if (deepSession || jumpTicket) {
+    if (deepSession) {
       const nextUrl =
         window.location.pathname + (params.toString() ? `?${params.toString()}` : '');
       window.history.replaceState({}, '', nextUrl);
     }
 
-    // 2. Restore previously saved host (defer if redeeming a jump ticket first without existing host)
+    // 2. Restore previously saved host
     const hosts = loadSavedHosts();
-    if (jumpTicket) return hosts.find((host) => host.baseUrl === window.location.origin) || null;
     const activeId = getActiveHostId();
     return hosts.find((h) => h.id === activeId) || hosts[0] || null;
   });
-  const [previewGrant, setPreviewGrant] = useState<PreviewGrant | null>(null);
-  const redemption = useRef<Promise<PreviewGrant> | null>(null);
-  const [redeemingTicket, setRedeemingTicket] = useState<boolean>(() =>
-    Boolean(initialJumpTicketRef.current),
-  );
 
   const [phase, setPhase] = useState<ConnectionPhase>('disconnected');
   const [connError, setConnError] = useState<string | undefined>();
@@ -534,35 +520,11 @@ export const App: React.FC = () => {
 
   messageHandlerRef.current = handleServerMessage;
 
-  // Share a single redemption across React StrictMode effect replays.
-  useEffect(() => {
-    const ticket = initialJumpTicketRef.current;
-    if (!ticket) return;
-    let cancelled = false;
-    redemption.current ??= redeemPreview(ticket);
-    redemption.current.then((grant) => {
-      if (cancelled) return;
-      pendingDeepLinkSessionRef.current = grant.sessionKey;
-      if (activeHost) revokePreview(grant);
-      else setPreviewGrant(grant);
-    }).catch(() => {
-      if (!cancelled && !activeHost) {
-        setConnError(tr('Link expired. Please pair again.', '跳转票据已失效，请重新配对。'));
-      }
-    }).finally(() => {
-      if (cancelled) return;
-      initialJumpTicketRef.current = null;
-      redemption.current = null;
-      setRedeemingTicket(false);
-    });
-    return () => { cancelled = true; };
-  }, []);
-
   // Manage WebSocket connection lifecycle
   useEffect(() => {
     setWriterLockedByKey({});
     setInteractionsByKey({});
-    if (!activeHost || redeemingTicket) {
+    if (!activeHost) {
       clientRef.current?.dispose();
       clientRef.current = null;
       setPhase('disconnected');
@@ -607,7 +569,7 @@ export const App: React.FC = () => {
       setForkingKey(null);
       client.dispose();
     };
-  }, [activeHost?.id, activeHost?.baseUrl, activeHost?.token, redeemingTicket]);
+  }, [activeHost?.id, activeHost?.baseUrl, activeHost?.token]);
 
   // Silently sync sessions & active chat history when returning to the app / foreground tab
   useEffect(() => {
@@ -935,33 +897,6 @@ export const App: React.FC = () => {
   const resolvedLang = resolveUiLocale(prefs.locale);
 
   const renderContent = () => {
-    if (previewGrant) {
-      return <TicketPreview grant={previewGrant} onPair={() => setPreviewGrant(null)} />;
-    }
-    if (redeemingTicket) {
-      return (
-        <div className="pairing-page">
-          <div className="pairing-card">
-            <div className="pairing-brand">
-              <div className="brand-logo">
-                <span>&gt;_</span>
-              </div>
-              <div>
-                <h1>DeskPilot</h1>
-                <p>
-                  {tr(
-                    'Verifying secure jump ticket and opening session...',
-                    '正在验证安全跳转票据并直达会话...',
-                    resolvedLang,
-                  )}
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-      );
-    }
-
     if (!activeHost || phase === 'unauthorized') {
       return (
         <PairingScreen

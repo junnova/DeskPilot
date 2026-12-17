@@ -15,7 +15,6 @@ vi.mock('../hub.js', () => ({ SessionHub: class {
   async start() {}
   getProviderStatuses() { return []; }
 } }));
-vi.mock('../notifier.js', () => ({ ExternalNotifier: class { async notify() {} } }));
 vi.mock('../media.js', () => ({ cleanupExpiredUploads: async () => ({ deletedFiles: 0 }) }));
 vi.mock('../server.js', () => ({
   startBridgeServer: async () => ({ pairUrl, wsUrl: pairUrl, setPublicBaseUrl }),

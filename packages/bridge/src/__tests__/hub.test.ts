@@ -3,8 +3,7 @@ import WebSocket from 'ws';
 import { PROTOCOL_VERSION, type ServerMessage } from '@deskpilot/protocol';
 import { DemoAdapter } from '../adapters/demo.js';
 import type { AgentAdapter } from '../adapters/types.js';
-import { SessionHub } from '../hub.js';
-import { JumpTicketStore } from '../security.js';
+import { SessionHub, summarizeNotificationReply } from '../hub.js';
 import { detectSystemLocale, getBridgeLocale, setBridgeLocale } from '../i18n.js';
 import { startBridgeServer, type BridgeServerHandle } from '../server.js';
 
@@ -46,68 +45,14 @@ function waitForMessage(
 }
 
 describe('Bridge server & SessionHub E2E', () => {
-  it('limits push previews to one read-only session until revocation or original expiry', async () => {
-    let now = 100;
-    const tickets = new JumpTicketStore({ nowFn: () => now, defaultTtlMs: 1000 });
-    const demo = new DemoAdapter();
-    const token = 'dummy-admin-token';
-    const config = { token, hostName: 'test', defaultCwd: process.cwd(), port: 0, createdAt: '' };
-    hubHandle = new SessionHub({ ...config, adapters: [demo] });
-    await hubHandle.start();
-    const other = await demo.createSession({ cwd: '/other' });
-    serverHandle = await startBridgeServer({
-      config, network: { ip: '127.0.0.1', mode: 'localhost', allLanIps: [] },
-      hub: hubHandle, ticketStore: tickets,
-    });
-    const address = serverHandle.httpServer.address();
-    if (!address || typeof address === 'string') throw Error('Missing HTTP address');
-    const base = 'http://127.0.0.1:' + address.port;
-    const sessionKey = 'demo:demo-welcome-session';
-    const redeem = (ticket: string) => fetch(base + '/api/auth/redeem-ticket', {
-      method: 'POST', body: JSON.stringify({ ticket }),
-    });
-    expect((await redeem(tickets.issue().ticket)).status).toBe(401);
-    const issued = tickets.issue({ sessionKey });
-    now += 900;
-    const response = await redeem(issued.ticket);
-    expect(response.headers.has('set-cookie')).toBe(false);
-    expect(response.headers.get('cache-control')).toContain('no-store');
-    const grant = await response.json();
-    expect(grant).toEqual({ ok: true, sessionKey, previewToken: expect.any(String), expiresAt: 1100 });
-    expect(grant.previewToken).not.toBe(token);
-    expect((await redeem(issued.ticket)).status).toBe(401);
-    const read = (path: string, bearer = grant.previewToken, method = 'GET') => fetch(base + path, {
-      headers: { Authorization: 'Bearer ' + bearer }, method,
-    });
-    const preview = await read('/api/session-preview?sessionId=' + other.id);
-    expect(await preview.json()).toEqual({
-      title: (await demo.getHistory('demo-welcome-session')).session.title, status: 'idle',
-      messages: [{ role: 'assistant', content: expect.any(String) }],
-    });
-    for (const path of ['/api/pair-info', '/pair', '/api/notifications/config', '/api/files/preview']) {
-      expect((await read(path)).status).toBe(401);
-    }
-    expect((await read('/api/auth/session', grant.previewToken, 'POST')).status).toBe(401);
-    const ws = new WebSocket(base.replace('http:', 'ws:') + '/ws');
-    await new Promise<void>((resolve) => ws.once('open', resolve));
-    const denied = waitForMessage(ws, () => true);
-    ws.send(JSON.stringify({ type: 'hello', token: grant.previewToken, protocolVersion: PROTOCOL_VERSION }));
-    expect(await denied).toMatchObject({ type: 'error', code: 'unauthorized' });
-    ws.close();
-    now += 100;
-    expect((await read('/api/session-preview')).status).toBe(401);
-    const next = await (await redeem(tickets.issue({ sessionKey }).ticket)).json();
-    expect((await read('/api/session-preview/close', next.previewToken, 'POST')).ok).toBe(true);
-    expect((await read('/api/session-preview', next.previewToken)).status).toBe(401);
-    expect((await read('/api/pair-info', token)).ok).toBe(true);
-    const delayed = await (await redeem(tickets.issue({ sessionKey }).ticket)).json();
-    const getHistory = demo.getHistory.bind(demo);
-    demo.getHistory = async (id) => {
-      const history = await getHistory(id);
-      now += 1000;
-      return history;
-    };
-    expect((await read('/api/session-preview', delayed.previewToken)).status).toBe(401);
+  it('summarizes markdown AI replies cleanly for notifications', () => {
+    const summary = summarizeNotificationReply(
+      '### 修改完成\n\n已更新 [hub.ts](file:///d:/hub.ts) 并新增 **摘要**。\n\n```ts\nconst x = 1;\n```\n\n全部测试通过。',
+    );
+    expect(summary).toBe('修改完成\n已更新 hub.ts 并新增 摘要。\n全部测试通过。');
+    expect(summarizeNotificationReply('```json\n{"ok":true}\n```')).toBe('{"ok":true}');
+    expect(summarizeNotificationReply('   \n  ')).toBeUndefined();
+    expect(summarizeNotificationReply('a'.repeat(50), 20)).toBe(`${'a'.repeat(19)}…`);
   });
 
   it('enforces token auth, streams responses, and completes approval workflow', async () => {
@@ -193,6 +138,11 @@ describe('Bridge server & SessionHub E2E', () => {
 
     const notif = await doneNotifPromise;
     expect(notif.type === 'notification' && notif.kind).toBe('turn_completed');
+    if (notif.type === 'notification') {
+      expect(notif.body).not.toBe('Sandbox assistant finished replying');
+      expect(notif.body).not.toBe('模拟助手已完成回复');
+      expect(notif.body.length).toBeGreaterThan(10);
+    }
     ws.close();
   });
 

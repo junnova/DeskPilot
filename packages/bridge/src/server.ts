@@ -7,7 +7,6 @@ import QRCode from 'qrcode';
 import { WebSocketServer, WebSocket } from 'ws';
 import type {
   ClientMessage,
-  NotificationPushConfig,
   ServerMessage,
   VoiceRouteRequest,
 } from '@deskpilot/protocol';
@@ -26,14 +25,12 @@ import {
   readTextFilePreview,
   saveUploadedAttachment,
 } from './media.js';
-import type { ExternalNotifier } from './notifier.js';
 import {
   AUTH_COOKIE_NAME,
   AuthRateLimiter,
   buildAuthCookieHeader,
   extractClientIp,
   isRequestSecure,
-  JumpTicketStore,
   parseCookies,
   resolveAllowedCorsOrigin,
   timingSafeTokenEqual,
@@ -57,8 +54,6 @@ export interface BridgeServerOptions {
   config: DeskPilotConfig;
   network: NetworkTarget;
   hub: SessionHub;
-  notifier?: ExternalNotifier;
-  ticketStore?: JumpTicketStore;
   webDistDir?: string;
   publicBaseUrl?: string;
   networkLabel?: string;
@@ -101,7 +96,6 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
     `${currentBaseUrl.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:')}/ws`;
 
   const rateLimiter = new AuthRateLimiter();
-  const ticketStore = options.ticketStore ?? new JumpTicketStore();
 
   const extractTokenCandidate = (req: http.IncomingMessage): string => {
     const authHeader = req.headers.authorization || '';
@@ -188,70 +182,6 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
         if (!requireAuth(req, res)) return;
         res.setHeader('Set-Cookie', buildAuthCookieHeader(config.token, isRequestSecure(req)));
         sendJson(res, 200, { ok: true, hostName: config.hostName });
-        return;
-      }
-
-      // Redeem a single-use short-lived jump ticket from push notifications (e.g. Feishu WebView)
-      if (pathname === '/api/auth/redeem-ticket' && req.method === 'POST') {
-        const clientIp = extractClientIp(req);
-        const reqLocale = resolveRequestLocale(req.headers['accept-language']);
-        const blocked = rateLimiter.checkBlocked(clientIp);
-        if (blocked.blocked) {
-          res.setHeader('Retry-After', String(blocked.retryAfterSec));
-          sendJson(res, 429, {
-            error: tr(
-              `Too many attempts. Try again in ${blocked.retryAfterSec}s.`,
-              `尝试次数过多，请 ${blocked.retryAfterSec} 秒后再试`,
-              reqLocale,
-            ),
-          });
-          return;
-        }
-        const body = await readJsonBody<{ ticket?: string }>(req);
-        const record = ticketStore.redeemForPreview(body.ticket || '');
-        if (!record) {
-          rateLimiter.recordFailure(clientIp);
-          sendJson(res, 401, {
-            error: tr(
-              'Jump ticket expired or already used. Please scan the QR code or enter your token.',
-              '跳转票据已失效或已被使用，请重新扫码或输入令牌',
-              reqLocale,
-            ),
-          });
-          return;
-        }
-        rateLimiter.recordSuccess(clientIp);
-        res.setHeader('Cache-Control', 'no-store');
-        sendJson(res, 200, { ok: true, ...record });
-        return;
-      }
-
-      // Preview credentials only work here. Never fall back to an ambient admin cookie.
-      if ((pathname === '/api/session-preview' && req.method === 'GET') ||
-          (pathname === '/api/session-preview/close' && req.method === 'POST')) {
-        res.setHeader('Cache-Control', 'no-store');
-        const auth = req.headers.authorization || '';
-        const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-        const key = ticketStore.getPreviewSession(token);
-        if (!key) {
-          sendJson(res, 401, { error: 'Preview expired' });
-          return;
-        }
-        if (req.method === 'POST') {
-          ticketStore.revokePreview(token);
-          sendJson(res, 200, { ok: true });
-          return;
-        }
-        try {
-          const preview = await hub.getSessionPreview(key);
-          if (ticketStore.getPreviewSession(token) !== key) {
-            sendJson(res, 401, { error: 'Preview expired' });
-            return;
-          }
-          sendJson(res, 200, preview);
-        } catch {
-          sendJson(res, 404, { error: 'Preview unavailable' });
-        }
         return;
       }
 
@@ -424,40 +354,6 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
           extraSshHosts: options.extraSshHosts,
         });
         sendJson(res, 200, result);
-        return;
-      }
-
-      if (pathname === '/api/notifications/config' && req.method === 'GET') {
-        if (!requireAuth(req, res)) return;
-        if (!options.notifier) {
-          sendJson(res, 404, { error: 'External notifier unavailable' });
-          return;
-        }
-        sendJson(res, 200, { config: options.notifier.getConfig() });
-        return;
-      }
-
-      if (pathname === '/api/notifications/config' && req.method === 'POST') {
-        if (!requireAuth(req, res)) return;
-        if (!options.notifier) {
-          sendJson(res, 404, { error: 'External notifier unavailable' });
-          return;
-        }
-        const body = await readJsonBody<Partial<NotificationPushConfig>>(req);
-        const saved = options.notifier.updateConfig(body);
-        sendJson(res, 200, { config: saved });
-        return;
-      }
-
-      if (pathname === '/api/notifications/test' && req.method === 'POST') {
-        if (!requireAuth(req, res)) return;
-        if (!options.notifier) {
-          sendJson(res, 404, { error: 'External notifier unavailable' });
-          return;
-        }
-        const body = await readJsonBody<Partial<NotificationPushConfig>>(req);
-        await options.notifier.sendTest(body && Object.keys(body).length > 0 ? body : undefined);
-        sendJson(res, 200, { ok: true });
         return;
       }
 

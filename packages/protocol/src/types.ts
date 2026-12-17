@@ -83,13 +83,6 @@ export interface ToolFileChange {
   diff?: string;
 }
 
-/** Read-only push preview. No file paths, attachment handles or approval controls. */
-export interface SessionPreview {
-  title: string;
-  status: SessionStatus;
-  messages: { role: 'user' | 'assistant'; content: string }[];
-}
-
 export interface ToolCallInfo {
   name: string;
   status: 'running' | 'completed' | 'failed' | 'declined';
@@ -225,24 +218,4 @@ export interface GitDiffResult {
   truncated: boolean;
   binary?: boolean;
   isUntracked?: boolean;
-}
-
-export type ExternalPushChannel =
-  | 'none'
-  | 'bark'
-  | 'ntfy'
-  | 'feishu'
-  | 'telegram'
-  | 'webhook';
-
-export interface NotificationPushConfig {
-  enabled: boolean;
-  channel: ExternalPushChannel;
-  endpoint: string;
-  authToken?: string;
-  chatId?: string;
-  onInteractionRequired: boolean;
-  onTurnCompleted: boolean;
-  onTurnFailed: boolean;
-  onlyWhenDisconnected: boolean;
 }

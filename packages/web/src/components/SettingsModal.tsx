@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Bell,
-  BellRing,
   Check,
   ChevronDown,
   ChevronRight,
@@ -14,15 +13,12 @@ import {
   Plus,
   QrCode,
   RefreshCw,
-  Send,
   Shield,
   Sliders,
   Trash2,
   X,
 } from 'lucide-react';
 import type {
-  ExternalPushChannel,
-  NotificationPushConfig,
   ProviderId,
   ProviderStatus,
 } from '@deskpilot/protocol';
@@ -35,10 +31,7 @@ import {
 } from '../lib/media';
 import {
   canUseBrowserNotifications,
-  fetchExternalPushConfig,
   requestNotificationPermission,
-  saveExternalPushConfig,
-  sendTestExternalPush,
 } from '../lib/notifications';
 import type {
   FontScale,
@@ -104,100 +97,6 @@ function maskPairUrl(rawUrl: string): string {
   }
 }
 
-const DEFAULT_PUSH_FORM: NotificationPushConfig = {
-  enabled: false,
-  channel: 'none',
-  endpoint: '',
-  authToken: '',
-  chatId: '',
-  onInteractionRequired: true,
-  onTurnCompleted: true,
-  onTurnFailed: true,
-  onlyWhenDisconnected: false,
-};
-
-function getPushChannelMeta(
-  lang: UiLocale,
-): Record<
-  ExternalPushChannel,
-  { label: string; endpointLabel?: string; placeholder?: string; hint: string }
-> {
-  if (lang === 'zh') {
-    return {
-      none: {
-        label: '关闭',
-        hint: '配置 Bark / ntfy / 飞书 / Telegram / Webhook 后，手机锁屏或关掉浏览器也能收到审批与完成通知',
-      },
-      bark: {
-        label: 'Bark (iOS)',
-        endpointLabel: 'Bark 推送地址',
-        placeholder: 'https://api.day.app/你的设备Key',
-        hint: 'iOS 安装 Bark App 后复制推送 URL 粘贴即可，点击推送直达会话，审批提醒自动走时效性通知',
-      },
-      ntfy: {
-        label: 'ntfy',
-        endpointLabel: 'ntfy 主题地址',
-        placeholder: 'https://ntfy.sh/你的私密主题名',
-        hint: '支持 Android / iOS / 桌面端，请使用不易被猜到的随机主题名，可按需填写访问令牌',
-      },
-      feishu: {
-        label: '飞书机器人',
-        endpointLabel: '自定义机器人 Webhook',
-        placeholder: 'https://open.feishu.cn/open-apis/bot/v2/hook/...',
-        hint: '在飞书群添加自定义机器人，复制 Webhook 地址粘贴即可（消息附带一键打开链接）',
-      },
-      telegram: {
-        label: 'Telegram Bot',
-        endpointLabel: '自定义 API 代理（可选）',
-        placeholder: '留空默认 https://api.telegram.org',
-        hint: '填写 BotFather 颁发的 Bot Token 和目标 Chat ID，推送附带直达会话按钮',
-      },
-      webhook: {
-        label: '通用 Webhook',
-        endpointLabel: 'Webhook URL',
-        placeholder: 'https://your-server.example.com/hook',
-        hint: '将以 POST JSON 发送 { event, kind, title, body, provider, sessionId, url }',
-      },
-    };
-  }
-  return {
-    none: {
-      label: 'Off',
-      hint: 'Configure ntfy, Telegram, Bark, Feishu, or Webhook to receive approval & completion alerts even while locked.',
-    },
-    ntfy: {
-      label: 'ntfy',
-      endpointLabel: 'ntfy Topic URL',
-      placeholder: 'https://ntfy.sh/your-secret-topic',
-      hint: 'Works on Android, iOS, and desktop. Use a hard-to-guess topic name and optional auth token.',
-    },
-    telegram: {
-      label: 'Telegram Bot',
-      endpointLabel: 'Custom API Proxy (Optional)',
-      placeholder: 'Defaults to https://api.telegram.org',
-      hint: 'Enter your BotFather token and target Chat ID. Alerts include a one-tap button to jump into the session.',
-    },
-    bark: {
-      label: 'Bark (iOS)',
-      endpointLabel: 'Bark Push URL',
-      placeholder: 'https://api.day.app/your-device-key',
-      hint: 'Install Bark on iOS and paste your push URL. Approval alerts use time-sensitive priority.',
-    },
-    feishu: {
-      label: 'Feishu / Lark',
-      endpointLabel: 'Custom Bot Webhook URL',
-      placeholder: 'https://open.feishu.cn/open-apis/bot/v2/hook/...',
-      hint: 'Add a custom bot to a Feishu/Lark group and paste its webhook URL (includes a direct session link).',
-    },
-    webhook: {
-      label: 'Webhook',
-      endpointLabel: 'Webhook URL',
-      placeholder: 'https://your-server.example.com/hook',
-      hint: 'Sends POST JSON with { event, kind, title, body, provider, sessionId, url }.',
-    },
-  };
-}
-
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   activeHost,
   hostName,
@@ -216,19 +115,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onDisconnect,
 }) => {
   const { t, lang } = useI18n();
-  const pushChannelMeta = getPushChannelMeta(lang);
   const [pairInfo, setPairInfo] = useState<PairInfo | null>(null);
   const [qrExpanded, setQrExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
   const [notifPerm, setNotifPerm] = useState<string>(
     canUseBrowserNotifications() ? Notification.permission : 'unsupported',
-  );
-  const [pushExpanded, setPushExpanded] = useState(false);
-  const [pushConfig, setPushConfig] = useState<NotificationPushConfig>(DEFAULT_PUSH_FORM);
-  const [pushSaving, setPushSaving] = useState(false);
-  const [pushTesting, setPushTesting] = useState(false);
-  const [pushFeedback, setPushFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
-    null,
   );
   const [uploadsStats, setUploadsStats] = useState<UploadsCacheStats | null>(null);
   const [cleaningUploads, setCleaningUploads] = useState(false);
@@ -253,15 +144,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       .then((r) => (r.ok ? r.json() : null))
       .then((data: PairInfo | null) => {
         if (active && data) setPairInfo(data);
-      })
-      .catch(() => {});
-
-    fetchExternalPushConfig(activeHost.baseUrl, activeHost.token)
-      .then((cfg) => {
-        if (active && cfg) {
-          setPushConfig(cfg);
-          if (cfg.enabled) setPushExpanded(true);
-        }
       })
       .catch(() => {});
 
@@ -298,54 +180,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setUploadsFeedback(err instanceof Error ? err.message : t('Cleanup failed', '清理失败'));
     } finally {
       setCleaningUploads(false);
-    }
-  };
-
-  const handleSavePush = async () => {
-    setPushSaving(true);
-    setPushFeedback(null);
-    try {
-      const payload: NotificationPushConfig = {
-        ...pushConfig,
-        enabled: pushConfig.channel !== 'none',
-      };
-      const saved = await saveExternalPushConfig(activeHost.baseUrl, activeHost.token, payload);
-      setPushConfig(saved);
-      setPushFeedback({
-        kind: 'ok',
-        text: saved.enabled
-          ? t('Off-screen push settings saved', '离屏推送配置已保存并生效')
-          : t('External push alerts disabled', '已关闭外部离屏推送'),
-      });
-    } catch (err) {
-      setPushFeedback({
-        kind: 'err',
-        text: err instanceof Error ? err.message : t('Failed to save', '保存失败'),
-      });
-    } finally {
-      setPushSaving(false);
-    }
-  };
-
-  const handleTestPush = async () => {
-    setPushTesting(true);
-    setPushFeedback(null);
-    try {
-      await sendTestExternalPush(activeHost.baseUrl, activeHost.token, {
-        ...pushConfig,
-        enabled: true,
-      });
-      setPushFeedback({
-        kind: 'ok',
-        text: t('Test push sent — check your phone notifications', '测试推送已发出，请留意手机通知'),
-      });
-    } catch (err) {
-      setPushFeedback({
-        kind: 'err',
-        text: err instanceof Error ? err.message : t('Test push failed', '测试推送失败'),
-      });
-    } finally {
-      setPushTesting(false);
     }
   };
 
@@ -580,203 +414,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         ? t('Blocked', '已禁止')
                         : t('In-app', '仅页内')}
                   </span>
-                )}
-              </div>
-
-              <div className="push-accordion">
-                <button
-                  type="button"
-                  className="qr-accordion-head push-accordion-head"
-                  onClick={() => setPushExpanded((v) => !v)}
-                >
-                  <div className="qr-accordion-title">
-                    <BellRing size={15} />
-                    <div>
-                      <strong>{t('Off-Screen Push Alerts', '离屏推送提醒（锁屏可达）')}</strong>
-                      <span>
-                        {pushConfig.enabled && pushConfig.channel !== 'none'
-                          ? t(
-                              `Active: ${pushChannelMeta[pushConfig.channel].label}`,
-                              `已启用：${pushChannelMeta[pushConfig.channel].label}`,
-                            )
-                          : t(
-                              'ntfy / Telegram / Bark / Feishu / Webhook',
-                              'Bark / ntfy / 飞书 / Telegram / Webhook',
-                            )}
-                      </span>
-                    </div>
-                  </div>
-                  {pushExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                </button>
-
-                {pushExpanded && (
-                  <div className="push-config-body">
-                    <div className="push-channel-pills" role="radiogroup" aria-label={t('Push channel', '推送渠道')}>
-                      {(Object.keys(pushChannelMeta) as ExternalPushChannel[]).map((ch) => (
-                        <button
-                          key={ch}
-                          type="button"
-                          role="radio"
-                          aria-checked={pushConfig.channel === ch}
-                          className={`push-channel-pill ${pushConfig.channel === ch ? 'active' : ''}`}
-                          onClick={() => {
-                            setPushFeedback(null);
-                            setPushConfig((prev) => ({
-                              ...prev,
-                              channel: ch,
-                              enabled: ch !== 'none',
-                            }));
-                          }}
-                        >
-                          {pushChannelMeta[ch].label}
-                        </button>
-                      ))}
-                    </div>
-
-                    <p className="push-channel-hint">{pushChannelMeta[pushConfig.channel].hint}</p>
-
-                    {pushConfig.channel !== 'none' && (
-                      <>
-                        {pushConfig.channel === 'telegram' && (
-                          <div className="push-field-grid">
-                            <label className="push-field">
-                              <span>Bot Token</span>
-                              <input
-                                type="password"
-                                value={pushConfig.authToken || ''}
-                                onChange={(e) =>
-                                  setPushConfig((prev) => ({ ...prev, authToken: e.target.value }))
-                                }
-                                placeholder="123456:ABC-DEF..."
-                                autoComplete="off"
-                              />
-                            </label>
-                            <label className="push-field">
-                              <span>Chat ID</span>
-                              <input
-                                type="text"
-                                value={pushConfig.chatId || ''}
-                                onChange={(e) =>
-                                  setPushConfig((prev) => ({ ...prev, chatId: e.target.value }))
-                                }
-                                placeholder={t('e.g. 987654321', '例如 987654321')}
-                              />
-                            </label>
-                          </div>
-                        )}
-
-                        <label className="push-field">
-                          <span>{pushChannelMeta[pushConfig.channel].endpointLabel}</span>
-                          <input
-                            type="url"
-                            value={pushConfig.endpoint}
-                            onChange={(e) =>
-                              setPushConfig((prev) => ({ ...prev, endpoint: e.target.value }))
-                            }
-                            placeholder={pushChannelMeta[pushConfig.channel].placeholder}
-                          />
-                        </label>
-
-                        {(pushConfig.channel === 'ntfy' || pushConfig.channel === 'webhook') && (
-                          <label className="push-field">
-                            <span>{t('Auth Token / Authorization (Optional)', '访问令牌 / Authorization（可选）')}</span>
-                            <input
-                              type="password"
-                              value={pushConfig.authToken || ''}
-                              onChange={(e) =>
-                                setPushConfig((prev) => ({ ...prev, authToken: e.target.value }))
-                              }
-                              placeholder={t('Leave blank for no auth header', '留空则不带认证头')}
-                              autoComplete="off"
-                            />
-                          </label>
-                        )}
-
-                        <div className="push-toggles">
-                          <label className="push-check">
-                            <input
-                              type="checkbox"
-                              checked={pushConfig.onInteractionRequired}
-                              onChange={(e) =>
-                                setPushConfig((prev) => ({
-                                  ...prev,
-                                  onInteractionRequired: e.target.checked,
-                                }))
-                              }
-                            />
-                            <span>{t('Alert on approval / input required', '等待审批 / 提问时提醒')}</span>
-                          </label>
-                          <label className="push-check">
-                            <input
-                              type="checkbox"
-                              checked={pushConfig.onTurnCompleted}
-                              onChange={(e) =>
-                                setPushConfig((prev) => ({
-                                  ...prev,
-                                  onTurnCompleted: e.target.checked,
-                                }))
-                              }
-                            />
-                            <span>{t('Alert when task completes', '任务完成时提醒')}</span>
-                          </label>
-                          <label className="push-check">
-                            <input
-                              type="checkbox"
-                              checked={pushConfig.onTurnFailed}
-                              onChange={(e) =>
-                                setPushConfig((prev) => ({
-                                  ...prev,
-                                  onTurnFailed: e.target.checked,
-                                }))
-                              }
-                            />
-                            <span>{t('Alert on task error', '任务出错时提醒')}</span>
-                          </label>
-                          <label className="push-check">
-                            <input
-                              type="checkbox"
-                              checked={pushConfig.onlyWhenDisconnected}
-                              onChange={(e) =>
-                                setPushConfig((prev) => ({
-                                  ...prev,
-                                  onlyWhenDisconnected: e.target.checked,
-                                }))
-                              }
-                            />
-                            <span>{t('Only push when phone is disconnected', '仅手机未连接时推送')}</span>
-                          </label>
-                        </div>
-                      </>
-                    )}
-
-                    {pushFeedback && (
-                      <div className={`push-feedback ${pushFeedback.kind}`}>
-                        {pushFeedback.text}
-                      </div>
-                    )}
-
-                    <div className="push-actions">
-                      <button
-                        type="button"
-                        className="btn-primary small"
-                        onClick={() => void handleSavePush()}
-                        disabled={pushSaving}
-                      >
-                        {pushSaving ? t('Saving...', '保存中...') : t('Save', '保存配置')}
-                      </button>
-                      {pushConfig.channel !== 'none' && (
-                        <button
-                          type="button"
-                          className="btn-secondary small"
-                          onClick={() => void handleTestPush()}
-                          disabled={pushTesting}
-                        >
-                          <Send size={13} />
-                          <span>{pushTesting ? t('Sending...', '发送中...') : t('Send Test', '测试推送')}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
                 )}
               </div>
             </div>
