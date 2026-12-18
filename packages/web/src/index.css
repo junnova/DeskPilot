@@ -141,6 +141,15 @@ body,
   overflow: hidden;
 }
 
+#root {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--app-offset-top, 0px);
+  height: var(--app-height, 100%);
+  height: var(--app-height, 100dvh);
+}
+
 button,
 input,
 textarea {
@@ -441,6 +450,7 @@ a {
 /* Session List Body */
 .session-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
@@ -953,6 +963,7 @@ a {
 
 .chat-messages {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 14px;
   display: flex;
@@ -1455,6 +1466,10 @@ a {
   flex-direction: column;
   gap: 8px;
   flex-shrink: 0;
+}
+
+:root[data-keyboard-open='true'] .composer-shell {
+  padding-bottom: 10px;
 }
 
 .composer-toolbar {

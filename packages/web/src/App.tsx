@@ -164,6 +164,43 @@ export const App: React.FC = () => {
     return () => mq.removeEventListener?.('change', apply);
   }, [prefs.theme]);
 
+  // Keep app root pinned to the live visual viewport when mobile soft keyboards open
+  // (fallback for browsers such as iOS Safari that ignore interactive-widget=resizes-content).
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const root = document.documentElement;
+    const syncViewport = () => {
+      const layoutHeight = window.innerHeight;
+      const heightDiff = layoutHeight - vv.height;
+      const hasVisualShrink = Math.abs(heightDiff) > 2 || vv.offsetTop > 1;
+      if (hasVisualShrink) {
+        root.style.setProperty('--app-height', `${Math.round(vv.height)}px`);
+        root.style.setProperty('--app-offset-top', `${Math.round(vv.offsetTop)}px`);
+      } else {
+        root.style.removeProperty('--app-height');
+        root.style.removeProperty('--app-offset-top');
+      }
+      if (heightDiff > 120) {
+        root.dataset.keyboardOpen = 'true';
+      } else {
+        delete root.dataset.keyboardOpen;
+      }
+    };
+    syncViewport();
+    vv.addEventListener('resize', syncViewport);
+    vv.addEventListener('scroll', syncViewport);
+    window.addEventListener('resize', syncViewport);
+    return () => {
+      vv.removeEventListener('resize', syncViewport);
+      vv.removeEventListener('scroll', syncViewport);
+      window.removeEventListener('resize', syncViewport);
+      root.style.removeProperty('--app-height');
+      root.style.removeProperty('--app-offset-top');
+      delete root.dataset.keyboardOpen;
+    };
+  }, []);
+
   const updatePrefs = useCallback((patch: Partial<UserPreferences>) => {
     setPrefs((prev) => {
       const next = { ...prev, ...patch };

@@ -432,6 +432,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
+  const lastClientHeightRef = useRef<number>(0);
   const scrollRafRef = useRef<number | null>(null);
   const prevSessionIdRef = useRef<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -540,6 +541,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
+    if (lastClientHeightRef.current > 0 && Math.abs(el.clientHeight - lastClientHeightRef.current) > 2) {
+      lastClientHeightRef.current = el.clientHeight;
+      if (stickToBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+        return;
+      }
+    }
+    lastClientHeightRef.current = el.clientHeight;
     const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const isNearBottom = distanceToBottom < 120;
     stickToBottomRef.current = isNearBottom;
@@ -548,6 +557,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setHasUnseenBelow(false);
     }
   };
+
+  // Re-pin to bottom when the chat scroll area shrinks (e.g. mobile soft keyboard opens)
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    lastClientHeightRef.current = el.clientHeight;
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const nextHeight = el.clientHeight;
+      if (Math.abs(nextHeight - lastClientHeightRef.current) <= 2) return;
+      lastClientHeightRef.current = nextHeight;
+      if (stickToBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [session.id]);
 
   // Always jump to bottom when switching sessions
   useEffect(() => {
