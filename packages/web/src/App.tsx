@@ -14,6 +14,11 @@ import {
   type SessionSummary,
 } from '@deskpilot/protocol';
 import { PromptRequests } from './lib/promptRequests';
+import {
+  mergeHistoryWithPendingOptimistic,
+  removeChatMessageById,
+  upsertChatMessage,
+} from './lib/messageSync';
 import { ChatView } from './components/ChatView';
 import { PairingScreen } from './components/PairingScreen';
 import { SessionList } from './components/SessionList';
@@ -122,6 +127,22 @@ export const App: React.FC = () => {
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [prefs, setPrefs] = useState<UserPreferences>(() => loadPreferences());
   const [toast, setToast] = useState<ToastBanner | null>(null);
+  const [restoredDraft, setRestoredDraft] = useState<{
+    sessionId: string;
+    text: string;
+    nonce: number;
+  } | null>(null);
+  const optimisticPromptsRef = useRef<
+    Map<
+      string,
+      {
+        key: string;
+        sessionId: string;
+        messageId: string;
+        text: string;
+      }
+    >
+  >(new Map());
 
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
@@ -357,7 +378,16 @@ export const App: React.FC = () => {
             window.clearTimeout(historyRefreshTimeoutRef.current);
             historyRefreshTimeoutRef.current = null;
           }
-          setMessagesByKey((prev) => ({ ...prev, [key]: msg.messages }));
+          setMessagesByKey((prev) => {
+            const pendingIds = new Set<string>();
+            for (const entry of optimisticPromptsRef.current.values()) {
+              if (entry.key === key) pendingIds.add(entry.messageId);
+            }
+            return {
+              ...prev,
+              [key]: mergeHistoryWithPendingOptimistic(msg.messages, prev[key], pendingIds),
+            };
+          });
           setInteractionsByKey((prev) => ({ ...prev, [key]: msg.pendingInteractions }));
           setSessions((prev) => {
             const idx = prev.findIndex((s) => makeSessionKey(s.provider, s.id) === key);
@@ -370,43 +400,10 @@ export const App: React.FC = () => {
         }
         case 'message.upsert': {
           const key = makeSessionKey(msg.provider, msg.sessionId);
-          setMessagesByKey((prev) => {
-            const list = prev[key] || [];
-            const idx = list.findIndex((m) => m.id === msg.message.id);
-            if (idx >= 0) {
-              const next = [...list];
-              next[idx] = msg.message;
-              return { ...prev, [key]: next };
-            }
-            // Coalesce optimistic local message (user-* / agy-asst-* / claude-asst-*) with persisted transcript message
-            const incomingText = msg.message.content.trim();
-            const incomingAttKey = (msg.message.attachments || []).map((a) => a.path).join('|');
-            if (
-              (incomingText || incomingAttKey) &&
-              (msg.message.role === 'user' || msg.message.role === 'assistant')
-            ) {
-              for (let i = list.length - 1; i >= Math.max(0, list.length - 8); i--) {
-                const candidate = list[i];
-                const isOptimisticPair =
-                  (candidate.id.startsWith('user-') && !msg.message.id.startsWith('user-')) ||
-                  (candidate.id.startsWith('agy-asst-') && !msg.message.id.startsWith('agy-asst-')) ||
-                  (candidate.id.startsWith('claude-asst-') && !msg.message.id.startsWith('claude-asst-'));
-                const candidateAttKey = (candidate.attachments || []).map((a) => a.path).join('|');
-                if (
-                  isOptimisticPair &&
-                  candidate.role === msg.message.role &&
-                  candidate.content.trim() === incomingText &&
-                  candidateAttKey === incomingAttKey &&
-                  Math.abs(candidate.createdAt - msg.message.createdAt) < 120_000
-                ) {
-                  const next = [...list];
-                  next[i] = msg.message;
-                  return { ...prev, [key]: next };
-                }
-              }
-            }
-            return { ...prev, [key]: [...list, msg.message] };
-          });
+          setMessagesByKey((prev) => ({
+            ...prev,
+            [key]: upsertChatMessage(prev[key] || [], msg.message),
+          }));
           break;
         }
         case 'message.delta': {
@@ -487,11 +484,28 @@ export const App: React.FC = () => {
           break;
         }
         case 'ack': {
+          if (msg.requestId) {
+            optimisticPromptsRef.current.delete(msg.requestId);
+          }
           prompts.settle(msg);
           break;
         }
         case 'error': {
           setForkingKey(null);
+          const failedOpt = msg.requestId
+            ? optimisticPromptsRef.current.get(msg.requestId)
+            : undefined;
+          if (msg.requestId) {
+            optimisticPromptsRef.current.delete(msg.requestId);
+          }
+          if (failedOpt) {
+            setMessagesByKey((prev) => {
+              const nextList = removeChatMessageById(prev[failedOpt.key], failedOpt.messageId);
+              return nextList === prev[failedOpt.key]
+                ? prev
+                : { ...prev, [failedOpt.key]: nextList || [] };
+            });
+          }
           const lockedKey = prompts.settle(msg);
           if (lockedKey) {
             setWriterLockedByKey((prev) => ({ ...prev, [lockedKey]: true }));
@@ -505,6 +519,13 @@ export const App: React.FC = () => {
               });
             }
             break;
+          }
+          if (failedOpt && failedOpt.text) {
+            setRestoredDraft({
+              sessionId: failedOpt.sessionId,
+              text: failedOpt.text,
+              nonce: Date.now() + Math.random(),
+            });
           }
           showToast({
             title: tr('Notice', '操作提示'),
@@ -524,6 +545,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     setWriterLockedByKey({});
     setInteractionsByKey({});
+    optimisticPromptsRef.current.clear();
     if (!activeHost) {
       clientRef.current?.dispose();
       clientRef.current = null;
@@ -758,13 +780,49 @@ export const App: React.FC = () => {
     });
   };
 
+  const insertOptimisticUserMessage = useCallback(
+    (
+      session: SessionSummary,
+      requestId: string | undefined,
+      text: string,
+      attachments?: MessageAttachment[],
+    ) => {
+      const trimmed = text.trim();
+      const validAtts = attachments && attachments.length > 0 ? attachments : undefined;
+      if (!trimmed && !validAtts) return;
+      const key = makeSessionKey(session.provider, session.id);
+      const messageId = `local-user-${requestId || `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`}`;
+      const optimisticMsg: ChatMessage = {
+        id: messageId,
+        sessionId: session.id,
+        role: 'user',
+        content: trimmed,
+        createdAt: Date.now(),
+        attachments: validAtts,
+      };
+      if (requestId) {
+        optimisticPromptsRef.current.set(requestId, {
+          key,
+          sessionId: session.id,
+          messageId,
+          text: trimmed,
+        });
+      }
+      setMessagesByKey((prev) => ({
+        ...prev,
+        [key]: upsertChatMessage(prev[key] || [], optimisticMsg),
+      }));
+    },
+    [],
+  );
+
   const handleSendText = async (
     text: string,
     fromVoice: boolean,
     enableCommandRouting: boolean,
     attachments?: MessageAttachment[],
-  ) => {
-    if (!activeSession || !activeHost) return;
+  ): Promise<boolean> => {
+    if (!activeSession || !activeHost) return false;
 
     if (fromVoice && enableCommandRouting && text.trim()) {
       const routed = await routeVoiceCommand(activeHost.baseUrl, activeHost.token, {
@@ -785,7 +843,7 @@ export const App: React.FC = () => {
           body: tr('Sent request to stop the current task', '已发送停止当前任务指令'),
           kind: 'info',
         });
-        return;
+        return true;
       }
 
       if (routed.action === 'refresh_sessions') {
@@ -798,7 +856,7 @@ export const App: React.FC = () => {
           body: tr('Refreshed session list', '已刷新会话列表'),
           kind: 'info',
         });
-        return;
+        return true;
       }
 
       if (routed.action === 'switch_session') {
@@ -812,7 +870,7 @@ export const App: React.FC = () => {
             body: tr(`Switched to: ${target.title}`, `已切换到：${target.title}`),
             kind: 'info',
           });
-          return;
+          return true;
         }
       }
 
@@ -824,14 +882,26 @@ export const App: React.FC = () => {
           body: tr(`Creating a new ${provider} session`, `正在创建 ${provider} 会话`),
           kind: 'info',
         });
-        return;
+        return true;
       }
     }
 
     const key = makeSessionKey(activeSession.provider, activeSession.id);
-    if (prompts.send(activeSession, { prompt: text, attachments }, sendToBridge)) {
-      setWriterLockedByKey((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
+    if (!prompts.send(activeSession, { prompt: text, attachments }, sendToBridge)) {
+      showToast({
+        title: tr('Connection not ready', '连接暂未就绪'),
+        body: tr(
+          'Reconnecting to your computer. Your message is kept in the input box — please retry once connected.',
+          '正在重连电脑端，已保留你的输入内容，连上后请再次点击发送。',
+        ),
+        kind: 'warning',
+      });
+      return false;
     }
+    const requestId = prompts.getPendingRequestId(activeSession);
+    insertOptimisticUserMessage(activeSession, requestId, text, attachments);
+    setWriterLockedByKey((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
+    return true;
   };
 
   const handleRefreshActiveHistory = () => {
@@ -852,8 +922,28 @@ export const App: React.FC = () => {
   };
 
   const handleRetryLockedSession = () => {
-    if (activeSession && activeSessionKey && prompts.retry(activeSession, sendToBridge)) {
+    if (!activeSession || !activeSessionKey) return;
+    const lockedDraft = prompts.getLockedDraft(activeSession);
+    if (prompts.retry(activeSession, sendToBridge)) {
+      const requestId = prompts.getPendingRequestId(activeSession);
+      if (lockedDraft) {
+        insertOptimisticUserMessage(
+          activeSession,
+          requestId,
+          lockedDraft.prompt,
+          lockedDraft.attachments,
+        );
+      }
       setWriterLockedByKey((prev) => ({ ...prev, [activeSessionKey]: false }));
+    } else if (lockedDraft) {
+      showToast({
+        title: tr('Connection not ready', '连接暂未就绪'),
+        body: tr(
+          'Reconnecting to your computer. Please retry once connected.',
+          '正在重连电脑端，连上后请重试发送。',
+        ),
+        kind: 'warning',
+      });
     }
   };
 
@@ -1000,7 +1090,11 @@ export const App: React.FC = () => {
             setWriterLockedByKey((prev) => ({ ...prev, [activeSessionKey]: false }));
           }}
           onSendText={(t, fromVoice, cmdRoute, attachments) =>
-            void handleSendText(t, fromVoice, cmdRoute, attachments)
+            handleSendText(t, fromVoice, cmdRoute, attachments)
+          }
+          restoredDraft={restoredDraft}
+          onConsumeRestoredDraft={(nonce) =>
+            setRestoredDraft((cur) => (cur?.nonce === nonce ? null : cur))
           }
           onCancelTurn={handleCancelTurn}
           onReplyInteraction={handleReplyInteraction}

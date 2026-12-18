@@ -1032,6 +1032,9 @@ a {
   padding: 8px 12px;
   border-radius: 10px;
   max-width: 90%;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 /* Markdown */
@@ -1433,6 +1436,17 @@ a {
 }
 
 /* Composer */
+.composer-notice-bar {
+  flex-shrink: 0;
+  padding: 6px 14px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-dim);
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border);
+  text-align: center;
+}
+
 .composer-shell {
   border-top: 1px solid var(--border);
   background: var(--bg-elev);

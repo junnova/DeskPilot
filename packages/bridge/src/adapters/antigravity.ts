@@ -346,6 +346,71 @@ export function encodeAntigravitySessionId(
   return remoteHost ? `ssh::${remoteHost}::${rawSessionId}` : rawSessionId;
 }
 
+function agyAttachmentKey(attachments?: MessageAttachment[]): string {
+  if (!attachments || attachments.length === 0) return '';
+  return attachments
+    .map((a) => a.path)
+    .sort()
+    .join('|');
+}
+
+function isPersistedAgyEquivalent(mem: ChatMessage, persisted: ChatMessage[]): boolean {
+  if (mem.role !== 'user' && mem.role !== 'assistant') return false;
+  const memText = mem.content.trim();
+  const memAttKey = agyAttachmentKey(mem.attachments);
+  if (!memText && !memAttKey) return false;
+  return persisted.some((p) => {
+    if (p.role !== mem.role) return false;
+    if (p.content.trim() !== memText || agyAttachmentKey(p.attachments) !== memAttKey) {
+      return false;
+    }
+    const delta = p.createdAt - mem.createdAt;
+    if (mem.role === 'user') {
+      // Allow small SSH clock skew backwards (-15s), but never match an older turn from minutes ago
+      return delta >= -15_000 && delta <= 300_000;
+    }
+    // Assistant memory message is finalized at turn end, while transcript timestamp may be from turn start
+    return delta >= -120_000 && delta <= 120_000;
+  });
+}
+
+export function mergeAntigravityMemoryMessages(
+  persisted: ChatMessage[],
+  memMessages: ChatMessage[],
+  isActive: boolean,
+): { messages: ChatMessage[]; retainedMemory: ChatMessage[] } {
+  const byId = new Map<string, ChatMessage>();
+  for (const m of persisted) byId.set(m.id, m);
+
+  const hasPersisted = persisted.length > 0;
+  const retainedMemory: ChatMessage[] = [];
+
+  for (const m of memMessages) {
+    if (m.id.startsWith('err-')) {
+      byId.set(m.id, m);
+      retainedMemory.push(m);
+      continue;
+    }
+
+    if (m.role === 'user' || m.role === 'assistant') {
+      if (isPersistedAgyEquivalent(m, persisted)) {
+        continue;
+      }
+      byId.set(m.id, m);
+      retainedMemory.push(m);
+      continue;
+    }
+
+    if (isActive || !hasPersisted) {
+      byId.set(m.id, m);
+      retainedMemory.push(m);
+    }
+  }
+
+  const messages = Array.from(byId.values()).sort((a, b) => a.createdAt - b.createdAt);
+  return { messages, retainedMemory };
+}
+
 export function decodeAntigravitySessionId(sessionId: string): {
   remoteHost?: string;
   rawSessionId: string;
@@ -720,19 +785,16 @@ export class AntigravityAdapter implements AgentAdapter {
       : [];
 
     const memMessages = this.memoryMessages.get(sessionId) || [];
-    const hasPersisted = diskMessages.length > 0 || linkedMessages.length > 0;
     const isActive = this.activeProcs.has(sessionId);
-
-    const byId = new Map<string, ChatMessage>();
-    for (const m of diskMessages) byId.set(m.id, m);
-    for (const m of linkedMessages) byId.set(m.id, m);
-    for (const m of memMessages) {
-      if (isActive || !hasPersisted || m.id.startsWith('err-') || m.id.startsWith('agy-bridge-note-')) {
-        byId.set(m.id, m);
-      }
+    const { messages, retainedMemory } = mergeAntigravityMemoryMessages(
+      [...diskMessages, ...linkedMessages],
+      memMessages,
+      isActive,
+    );
+    if (!isActive && memMessages.length > 0) {
+      if (retainedMemory.length > 0) this.memoryMessages.set(sessionId, retainedMemory);
+      else this.memoryMessages.delete(sessionId);
     }
-
-    const messages = Array.from(byId.values()).sort((a, b) => a.createdAt - b.createdAt);
     const summary = this.sessions.get(sessionId) || {
       id: sessionId,
       provider: this.id,
@@ -956,23 +1018,6 @@ export class AntigravityAdapter implements AgentAdapter {
           .join('\n\n');
         effectivePrompt = `${CONTINUATION_MARKER_PREFIX}${sessionId}]\n${LEGACY_CONTINUATION_PREFIX}，请基于此上下文继续回答用户的最新消息：\n\n${recap}\n\n---\n用户最新消息：\n${promptForCli}`;
       }
-      const hintMsg: ChatMessage = {
-        id: `agy-bridge-note-${sessionId}`,
-        sessionId,
-        role: 'system',
-        content: remoteHost
-          ? tr(
-              `Note: Remote Antigravity Desktop and CLI store sessions separately. This follow-up is handed off to agy on ${remoteHost} and preserved in DeskPilot.`,
-              `提示：远端 Antigravity 桌面端与 CLI 会话库隔离，本次追问由 ${remoteHost} 上的 agy 接力执行并保留在 DeskPilot 中。`,
-            )
-          : tr(
-              'Note: Antigravity Desktop and CLI store sessions separately. This follow-up is handed off to local agy and preserved in DeskPilot (it does not write back to the Desktop window).',
-              '提示：Antigravity 桌面端与 CLI 会话库隔离，本次追问由本机 agy 接力执行并保留在 DeskPilot 中（不会反向写入桌面端窗口）。',
-            ),
-        createdAt: now - 1,
-      };
-      this.appendMemoryMessage(sessionId, hintMsg);
-      this.events?.onMessageUpsert(this.id, sessionId, hintMsg);
     }
 
     const args = [
@@ -1267,11 +1312,15 @@ export class AntigravityAdapter implements AgentAdapter {
         this.scanLocalSessions(40);
         this.reseedLocalWatcher(sessionId);
       }
-      // Prune temporary optimistic turn messages once persisted on disk
+      // Keep user/assistant/error/note messages until getHistory confirms they are persisted on disk;
+      // only drop transient streaming tool/reasoning steps once the turn ends.
       const curMem = this.memoryMessages.get(sessionId);
       if (curMem && curMem.length > 0) {
         const kept = curMem.filter(
-          (m) => m.id.startsWith('err-') || m.id.startsWith('agy-bridge-note-'),
+          (m) =>
+            m.role === 'user' ||
+            m.role === 'assistant' ||
+            m.id.startsWith('err-'),
         );
         if (kept.length > 0) this.memoryMessages.set(sessionId, kept);
         else this.memoryMessages.delete(sessionId);
@@ -1894,18 +1943,16 @@ process.stdout.write(JSON.stringify({ mtimeMs: stat.mtimeMs, size: stat.size, co
     }
 
     const memMessages = this.memoryMessages.get(sessionId) || [];
-    const hasPersisted = diskMessages.length > 0 || linkedMessages.length > 0;
     const isActive = this.activeProcs.has(sessionId);
-    const byId = new Map<string, ChatMessage>();
-    for (const m of diskMessages) byId.set(m.id, m);
-    for (const m of linkedMessages) byId.set(m.id, m);
-    for (const m of memMessages) {
-      if (isActive || !hasPersisted || m.id.startsWith('err-') || m.id.startsWith('agy-bridge-note-')) {
-        byId.set(m.id, m);
-      }
+    const { messages, retainedMemory } = mergeAntigravityMemoryMessages(
+      [...diskMessages, ...linkedMessages],
+      memMessages,
+      isActive,
+    );
+    if (!isActive && memMessages.length > 0) {
+      if (retainedMemory.length > 0) this.memoryMessages.set(sessionId, retainedMemory);
+      else this.memoryMessages.delete(sessionId);
     }
-
-    const messages = Array.from(byId.values()).sort((a, b) => a.createdAt - b.createdAt);
     const summary = this.sessions.get(sessionId) || {
       id: sessionId,
       provider: this.id,

@@ -727,4 +727,78 @@ describe('CodexEndpoint writer-lock release', () => {
       await endpoint.dispose();
     }
   });
+
+  it('emits and persists failed turn errors in chat history without duplicating across error + turn/completed', async () => {
+    const srv = new FakeAppServer();
+    const upserts: Array<{ id: string; role: string; content: string }> = [];
+    const notifications: Array<{ kind: string; body: string }> = [];
+    const endpoint = new CodexEndpoint({
+      spawnFactory: () => srv as unknown as ChildProcess,
+      events: {
+        onStatusChange() {},
+        onSessionUpdated() {},
+        onMessageUpsert(_p, _s, msg) {
+          upserts.push({ id: msg.id, role: msg.role, content: msg.content });
+        },
+        onMessageDelta() {},
+        onInteractionRequested() {},
+        onInteractionResolved() {},
+        onNotification(kind, _p, _s, _t, body) {
+          notifications.push({ kind, body });
+        },
+      },
+    });
+
+    try {
+      await endpoint.ensureStarted();
+      srv.sendNotification('turn/started', {
+        threadId: 'thr-err',
+        turn: { id: 't-fail-1', status: 'inProgress' },
+      });
+      // Omit turnId on error notification to verify fallback to activeTurns
+      srv.sendNotification('error', {
+        threadId: 'thr-err',
+        willRetry: false,
+        error: {
+          message: 'Your subscription does not include gpt-6.3-astra',
+          additionalDetails: 'Please switch to an available model.',
+        },
+      });
+      srv.sendNotification('turn/completed', {
+        threadId: 'thr-err',
+        turn: {
+          id: 't-fail-1',
+          status: 'failed',
+          error: null,
+        },
+      });
+
+      await waitFor(() => upserts.length >= 2 && notifications.length >= 1);
+      expect(upserts[0].id).toBe('codex-err-t-fail-1');
+      expect(upserts[1].id).toBe('codex-err-t-fail-1');
+      expect(upserts[1].role).toBe('system');
+      expect(upserts[1].content).toContain('Your subscription does not include gpt-6.3-astra');
+      expect(upserts[1].content).toContain('Please switch to an available model.');
+      expect(notifications[0].kind).toBe('turn_failed');
+      expect(notifications[0].body).toContain('Your subscription does not include gpt-6.3-astra');
+
+      // Even if thread/read omits turn.error on reload, getHistory still surfaces the error persistently
+      srv.readThreadState['thr-err'] = {
+        id: 'thr-err',
+        cwd: '/repo',
+        turns: [
+          {
+            id: 't-fail-1',
+            status: 'failed',
+            items: [{ id: 'u-1', type: 'userMessage', content: [{ type: 'text', text: 'which model?' }] }],
+          },
+        ],
+      };
+      const history = await endpoint.getHistory('thr-err');
+      expect(history.messages.map((m) => m.id)).toEqual(['u-1', 'codex-err-t-fail-1']);
+      expect(history.messages[1].content).toContain('Your subscription does not include gpt-6.3-astra');
+    } finally {
+      await endpoint.dispose();
+    }
+  });
 });

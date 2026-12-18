@@ -21,6 +21,14 @@ export class PromptRequests {
     return true;
   }
 
+  getPendingRequestId(session: Session): string | undefined {
+    return this.pending.get(keyOf(session))?.requestId;
+  }
+
+  getLockedDraft(session: Session): Draft | undefined {
+    return this.locked.get(keyOf(session));
+  }
+
   settle(msg: Extract<ServerMessage, { type: 'ack' | 'error' }>): string | undefined {
     if (!msg.requestId) return;
     for (const [key, entry] of this.pending) {

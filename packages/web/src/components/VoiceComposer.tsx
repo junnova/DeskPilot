@@ -161,13 +161,15 @@ interface VoiceComposerProps {
   isRunning?: boolean;
   cloudAsrAvailable?: boolean;
   prefs: UserPreferences;
+  restoredDraft?: { sessionId: string; text: string; nonce: number } | null;
+  onConsumeRestoredDraft?: (nonce: number) => void;
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
   onSendText: (
     text: string,
     fromVoice: boolean,
     enableCommandRouting: boolean,
     attachments?: MessageAttachment[],
-  ) => void;
+  ) => Promise<boolean> | boolean;
   onCancelTurn: () => void;
 }
 
@@ -180,6 +182,8 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
   isRunning,
   cloudAsrAvailable,
   prefs,
+  restoredDraft,
+  onConsumeRestoredDraft,
   onSendText,
   onCancelTurn,
 }) => {
@@ -203,6 +207,8 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const attachMenuRef = useRef<HTMLDivElement | null>(null);
   const previewUrlsRef = useRef<Set<string>>(new Set());
+  const submittingRef = useRef(false);
+  const lastAppliedRestoreNonceRef = useRef<number | null>(null);
 
   const revokeUrl = (url?: string) => {
     if (!url) return;
@@ -245,6 +251,19 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
     setAttachMenuOpen(false);
     requestAnimationFrame(() => syncTextareaHeight(textareaRef.current));
   }, [sessionId]);
+
+  useEffect(() => {
+    if (!restoredDraft || restoredDraft.sessionId !== sessionId || !restoredDraft.text) return;
+    if (lastAppliedRestoreNonceRef.current === restoredDraft.nonce) return;
+    lastAppliedRestoreNonceRef.current = restoredDraft.nonce;
+    onConsumeRestoredDraft?.(restoredDraft.nonce);
+    setText((cur) => {
+      if (cur.trim()) return cur;
+      persistSessionDraft(sessionId, restoredDraft.text);
+      requestAnimationFrame(() => syncTextareaHeight(textareaRef.current));
+      return restoredDraft.text;
+    });
+  }, [restoredDraft, sessionId, onConsumeRestoredDraft]);
 
   const toggleQuickPrompts = () => {
     setQuickPromptsOpen((prev) => {
@@ -395,35 +414,47 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
     setUploadError(null);
   };
 
-  const submitCurrentText = () => {
+  const submitCurrentText = async () => {
     const trimmed = text.trim();
-    if (disabled || isUploadingAny) return;
+    if (disabled || isUploadingAny || submittingRef.current) return;
     if (!trimmed && readyAttachments.length === 0) return;
 
-    onSendText(
-      trimmed,
-      false,
-      false,
-      readyAttachments.length > 0 ? readyAttachments : undefined,
-    );
-    updateDraftText('');
-    clearAllPending();
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
+    submittingRef.current = true;
+    try {
+      const ok = await onSendText(
+        trimmed,
+        false,
+        false,
+        readyAttachments.length > 0 ? readyAttachments : undefined,
+      );
+      if (ok === false) return;
+      updateDraftText('');
+      clearAllPending();
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
+      }
+    } finally {
+      submittingRef.current = false;
     }
   };
 
-  const handleVoiceFinal = (transcript: string) => {
+  const handleVoiceFinal = async (transcript: string) => {
     const trimmed = transcript.trim();
     if (!trimmed) return;
     setInterimText('');
     if (voiceMode === 'direct') {
-      onSendText(
+      const ok = await onSendText(
         trimmed,
         true,
         commandRouting,
         readyAttachments.length > 0 ? readyAttachments : undefined,
       );
+      if (ok === false) {
+        const next = text ? `${text} ${trimmed}` : trimmed;
+        updateDraftText(next);
+        requestAnimationFrame(() => syncTextareaHeight(textareaRef.current));
+        return;
+      }
       if (readyAttachments.length > 0) clearAllPending();
     } else {
       const next = text ? `${text} ${trimmed}` : trimmed;
@@ -469,7 +500,7 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      submitCurrentText();
+      void submitCurrentText();
     }
   };
 
@@ -710,7 +741,7 @@ export const VoiceComposer: React.FC<VoiceComposerProps> = ({
             type="button"
             className="send-btn"
             disabled={disabled || isUploadingAny || !hasContentToSend}
-            onClick={submitCurrentText}
+            onClick={() => void submitCurrentText()}
             aria-label={t('Send', '发送')}
           >
             {isUploadingAny ? <Loader2 size={17} className="spin" /> : <Send size={17} />}

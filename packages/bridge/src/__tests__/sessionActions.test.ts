@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ClientMessage } from '@deskpilot/protocol';
+import type { ChatMessage, ClientMessage } from '@deskpilot/protocol';
 import { PromptRequests } from '../../../web/src/lib/promptRequests';
+import {
+  mergeHistoryWithPendingOptimistic,
+  removeChatMessageById,
+  upsertChatMessage,
+} from '../../../web/src/lib/messageSync';
 import { getSessionTarget } from '../../../web/src/lib/sessionTargets';
+import { mergeAntigravityMemoryMessages } from '../adapters/antigravity.js';
 import { CodexAdapter } from '../adapters/codex.js';
 import { DemoAdapter } from '../adapters/demo.js';
 import { SessionHub } from '../hub.js';
@@ -109,5 +115,160 @@ describe('execution target', () => {
     expect(createSession).not.toHaveBeenCalled();
     await adapter.createSession({ cwd: '/work', remoteHost: 'second' });
     expect(createSession).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('optimistic message sync & Antigravity memory retention', () => {
+  const baseTs = 1_700_000_000_000;
+
+  it('coalesces local-user optimistic bubbles with both bridge user-* and persisted Codex/transcript items', () => {
+    const attsA = [
+      { id: '1', kind: 'image' as const, name: 'b.png', path: '/uploads/b.png', mimeType: 'image/png' },
+      { id: '2', kind: 'file' as const, name: 'a.txt', path: '/uploads/a.txt', mimeType: 'text/plain' },
+    ];
+    const attsB = [attsA[1], attsA[0]];
+
+    const localMsg: ChatMessage = {
+      id: 'local-user-prompt-1',
+      sessionId: 's1',
+      role: 'user',
+      content: 'please inspect',
+      createdAt: baseTs,
+      attachments: attsA,
+    };
+    const bridgeMsg: ChatMessage = {
+      id: 'user-uuid-1',
+      sessionId: 's1',
+      role: 'user',
+      content: 'please inspect',
+      createdAt: baseTs + 500,
+      attachments: attsB,
+    };
+    const diskMsg: ChatMessage = {
+      id: 'agy-u-5',
+      sessionId: 's1',
+      role: 'user',
+      content: 'please inspect',
+      createdAt: baseTs + 2000,
+      attachments: attsB,
+    };
+
+    const step1 = upsertChatMessage([], localMsg);
+    expect(step1).toHaveLength(1);
+    const step2 = upsertChatMessage(step1, bridgeMsg);
+    expect(step2).toHaveLength(1);
+    expect(step2[0].id).toBe('user-uuid-1');
+    const step3 = upsertChatMessage(step2, diskMsg);
+    expect(step3).toHaveLength(1);
+    expect(step3[0].id).toBe('agy-u-5');
+  });
+
+  it('preserves pending local-user bubbles across session.history refreshes until persisted', () => {
+    const oldMsg: ChatMessage = {
+      id: 'item-1',
+      sessionId: 's1',
+      role: 'assistant',
+      content: 'ready',
+      createdAt: baseTs - 10_000,
+    };
+    const pendingLocal: ChatMessage = {
+      id: 'local-user-prompt-2',
+      sessionId: 's1',
+      role: 'user',
+      content: 'run tests',
+      createdAt: baseTs,
+    };
+
+    const mergedBeforePersist = mergeHistoryWithPendingOptimistic(
+      [oldMsg],
+      [oldMsg, pendingLocal],
+      new Set(['local-user-prompt-2']),
+      baseTs + 1000,
+    );
+    expect(mergedBeforePersist.map((m) => m.id)).toEqual(['item-1', 'local-user-prompt-2']);
+
+    // Even after ack removes the id from pendingMessageIds, a fresh local-user-* stays protected for 15s
+    const mergedDuringPostAckGrace = mergeHistoryWithPendingOptimistic(
+      [oldMsg],
+      [oldMsg, pendingLocal],
+      new Set(),
+      baseTs + 2000,
+    );
+    expect(mergedDuringPostAckGrace.map((m) => m.id)).toEqual(['item-1', 'local-user-prompt-2']);
+
+    const mergedAfterGrace = mergeHistoryWithPendingOptimistic(
+      [oldMsg],
+      [oldMsg, pendingLocal],
+      new Set(),
+      baseTs + 20_000,
+    );
+    expect(mergedAfterGrace.map((m) => m.id)).toEqual(['item-1']);
+
+    const persistedUser: ChatMessage = {
+      id: 'item-2',
+      sessionId: 's1',
+      role: 'user',
+      content: 'run tests',
+      createdAt: baseTs + 1000,
+    };
+    const mergedAfterPersist = mergeHistoryWithPendingOptimistic(
+      [oldMsg, persistedUser],
+      [oldMsg, pendingLocal],
+      new Set(['local-user-prompt-2']),
+      baseTs + 1500,
+    );
+    expect(mergedAfterPersist.map((m) => m.id)).toEqual(['item-1', 'item-2']);
+    expect(removeChatMessageById([oldMsg, pendingLocal], 'local-user-prompt-2')).toEqual([oldMsg]);
+  });
+
+  it('retains unpersisted Antigravity user/assistant memory messages after turn end and prunes once persisted', () => {
+    const priorDisk: ChatMessage = {
+      id: 'agy-u-0',
+      sessionId: 's1',
+      role: 'user',
+      content: 'continue',
+      createdAt: baseTs - 60_000,
+    };
+    const newMemUser: ChatMessage = {
+      id: 'user-mem-1',
+      sessionId: 's1',
+      role: 'user',
+      content: 'continue',
+      createdAt: baseTs,
+    };
+    const newMemAsst: ChatMessage = {
+      id: 'agy-asst-1',
+      sessionId: 's1',
+      role: 'assistant',
+      content: 'partial reply',
+      createdAt: baseTs + 2000,
+    };
+
+    // Identical repeated user prompt 60s later must NOT be falsely pruned against the older turn
+    const beforeFlush = mergeAntigravityMemoryMessages([priorDisk], [newMemUser, newMemAsst], false);
+    expect(beforeFlush.messages.map((m) => m.id)).toEqual(['agy-u-0', 'user-mem-1', 'agy-asst-1']);
+    expect(beforeFlush.retainedMemory.map((m) => m.id)).toEqual(['user-mem-1', 'agy-asst-1']);
+
+    const flushedUser: ChatMessage = {
+      id: 'cont-agy-u-1',
+      sessionId: 's1',
+      role: 'user',
+      content: 'continue',
+      createdAt: baseTs + 500,
+    };
+    const flushedAsst: ChatMessage = {
+      id: 'cont-agy-a-2',
+      sessionId: 's1',
+      role: 'assistant',
+      content: 'partial reply',
+      createdAt: baseTs + 2500,
+    };
+    const afterFlush = mergeAntigravityMemoryMessages(
+      [priorDisk, flushedUser, flushedAsst],
+      [newMemUser, newMemAsst],
+      false,
+    );
+    expect(afterFlush.messages.map((m) => m.id)).toEqual(['agy-u-0', 'cont-agy-u-1', 'cont-agy-a-2']);
+    expect(afterFlush.retainedMemory).toEqual([]);
   });
 });

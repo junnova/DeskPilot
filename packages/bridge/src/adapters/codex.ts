@@ -89,14 +89,40 @@ interface CodexModelRaw {
   supportedReasoningEfforts?: Array<{ reasoningEffort?: string }>;
 }
 
+interface CodexTurnErrorRaw {
+  message?: string;
+  additionalDetails?: string | null;
+  codexErrorInfo?: unknown;
+}
+
 interface CodexTurnRaw {
   id: string;
   status?: string;
   startedAt?: number | null;
   completedAt?: number | null;
   durationMs?: number | null;
-  error?: { message?: string } | null;
+  error?: CodexTurnErrorRaw | null;
   items?: CodexItemRaw[];
+}
+
+function hasCodexErrorDetail(err?: CodexTurnErrorRaw | null): boolean {
+  return Boolean(err?.message?.trim() || err?.additionalDetails?.trim());
+}
+
+function formatCodexTurnErrorMessage(err?: CodexTurnErrorRaw | null): string {
+  const msg = err?.message?.trim() || '';
+  const details = err?.additionalDetails?.trim() || '';
+  const combined = msg && details && !msg.includes(details) ? `${msg}\n${details}` : msg || details;
+  if (combined) {
+    return tr(
+      `Codex execution failed: ${combined.slice(0, 600)}`,
+      `Codex 执行失败：${combined.slice(0, 600)}`,
+    );
+  }
+  return tr(
+    'Codex execution failed. Check model access, subscription quota, or Codex logs on your computer.',
+    'Codex 执行失败，请检查当前模型权限、账号额度或电脑端 Codex 日志。',
+  );
 }
 
 interface CodexTokenUsageBreakdownRaw {
@@ -341,6 +367,7 @@ export class CodexEndpoint {
   private readonly activeTurnStartedAt = new Map<string, number>();
   private readonly lastTurnDurationMs = new Map<string, number>();
   private readonly contextUsageByThread = new Map<string, SessionContextUsage>();
+  private readonly failedTurnErrors = new Map<string, Map<string, ChatMessage>>();
   private readonly pendingInteractions = new Map<string, PendingCodexInteraction>();
   private readonly watchers = new Map<string, CodexWatcherState>();
   private models: ProviderModelOption[] = [];
@@ -495,6 +522,8 @@ export class CodexEndpoint {
     const publicId = summary.id;
     const messages: ChatMessage[] = [];
     let hasInProgressTurn = false;
+    const cachedErrors = this.failedTurnErrors.get(rawThreadId);
+    const emittedErrorTurnIds = new Set<string>();
 
     for (const turn of thread.turns || []) {
       if (turn.status === 'inProgress') {
@@ -526,6 +555,26 @@ export class CodexEndpoint {
       for (const item of turn.items || []) {
         const msg = this.mapThreadItemToMessage(publicId, turn.id, item);
         if (msg) messages.push(msg);
+      }
+      const cachedErr = cachedErrors?.get(turn.id);
+      if (turn.status === 'failed' || hasCodexErrorDetail(turn.error) || cachedErr) {
+        const errTs =
+          typeof turn.completedAt === 'number' && turn.completedAt > 0
+            ? turn.completedAt * 1000
+            : cachedErr?.createdAt || Date.now();
+        const errMsg = hasCodexErrorDetail(turn.error)
+          ? this.recordFailedTurnError(rawThreadId, turn.id, turn.error, errTs)
+          : cachedErr || this.recordFailedTurnError(rawThreadId, turn.id, turn.error, errTs);
+        messages.push(errMsg);
+        emittedErrorTurnIds.add(turn.id);
+      }
+    }
+
+    if (cachedErrors) {
+      for (const [turnId, errMsg] of cachedErrors.entries()) {
+        if (!emittedErrorTurnIds.has(turnId)) {
+          messages.push(errMsg);
+        }
       }
     }
 
@@ -1490,12 +1539,14 @@ export class CodexEndpoint {
         this.refreshSessionStatus(rawThreadId, failed ? 'error' : 'idle', undefined);
         const title = this.sessions.get(rawThreadId)?.title || tr('Codex Task', 'Codex 任务');
         if (failed) {
+          const errMsg = this.recordFailedTurnError(rawThreadId, turn?.id, turn?.error);
+          this.events?.onMessageUpsert('codex', publicSessionId, errMsg);
           this.events?.onNotification(
             'turn_failed',
             'codex',
             publicSessionId,
             tr(`Task failed: ${title}`, `任务失败：${title}`),
-            turn?.error?.message || tr('Codex execution failed', 'Codex 执行出错'),
+            turn?.error?.message || errMsg.content,
           );
         } else if (!interrupted) {
           this.events?.onNotification(
@@ -1583,11 +1634,57 @@ export class CodexEndpoint {
         }
         break;
       }
+      case 'error': {
+        const rawThreadId = String(p.threadId || '');
+        const turnId =
+          typeof p.turnId === 'string' && p.turnId
+            ? p.turnId
+            : this.activeTurns.get(rawThreadId);
+        const willRetry = Boolean(p.willRetry);
+        const errObj = p.error as CodexTurnErrorRaw | undefined;
+        if (rawThreadId && !willRetry && hasCodexErrorDetail(errObj)) {
+          const errMsg = this.recordFailedTurnError(rawThreadId, turnId, errObj);
+          this.events?.onMessageUpsert('codex', errMsg.sessionId, errMsg);
+        }
+        break;
+      }
       case 'serverRequest/resolved': {
         this.resolveServerRequest(p.requestId);
         break;
       }
     }
+  }
+
+  private recordFailedTurnError(
+    rawThreadId: string,
+    turnId: string | undefined,
+    err?: CodexTurnErrorRaw | null,
+    createdAt = Date.now(),
+  ): ChatMessage {
+    let perThread = this.failedTurnErrors.get(rawThreadId);
+    if (!perThread) {
+      perThread = new Map();
+      this.failedTurnErrors.set(rawThreadId, perThread);
+    }
+    const key = turnId || `err-${createdAt}`;
+    const existing = perThread.get(key);
+    if (existing && !hasCodexErrorDetail(err)) {
+      return existing;
+    }
+    const msg: ChatMessage = {
+      id: `codex-err-${key}`,
+      sessionId: encodeCodexSessionId(this.remoteHost, rawThreadId),
+      role: 'system',
+      content: formatCodexTurnErrorMessage(err),
+      createdAt: existing?.createdAt ?? createdAt,
+      turnId,
+    };
+    perThread.set(key, msg);
+    if (perThread.size > 20) {
+      const oldestKey = perThread.keys().next().value;
+      if (oldestKey) perThread.delete(oldestKey);
+    }
+    return msg;
   }
 
   private resolveServerRequest(requestId: unknown): void {

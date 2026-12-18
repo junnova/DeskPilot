@@ -73,7 +73,9 @@ interface ChatViewProps {
     fromVoice: boolean,
     enableCommandRouting: boolean,
     attachments?: MessageAttachment[],
-  ) => void;
+  ) => Promise<boolean> | boolean;
+  restoredDraft?: { sessionId: string; text: string; nonce: number } | null;
+  onConsumeRestoredDraft?: (nonce: number) => void;
   onCancelTurn: () => void;
   onReplyInteraction: (reply: InteractionReply) => void;
   onUpdateSessionSettings?: (settings: {
@@ -418,6 +420,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onForkSession,
   onDismissLock,
   onSendText,
+  restoredDraft,
+  onConsumeRestoredDraft,
   onCancelTurn,
   onReplyInteraction,
   onUpdateSessionSettings,
@@ -434,12 +438,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [hasUnseenBelow, setHasUnseenBelow] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [gitDrawerOpen, setGitDrawerOpen] = useState(false);
+  const [showAgySyncNotice, setShowAgySyncNotice] = useState(false);
   const optionsMenuRef = useRef<HTMLDivElement | null>(null);
   const modelBadgeRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setGitDrawerOpen(false);
   }, [session.id]);
+
+  useEffect(() => {
+    if (session.provider !== 'antigravity') {
+      setShowAgySyncNotice(false);
+      return;
+    }
+    setShowAgySyncNotice(true);
+    const timer = window.setTimeout(() => setShowAgySyncNotice(false), 5000);
+    return () => window.clearTimeout(timer);
+  }, [session.id, session.provider]);
 
   useEffect(() => {
     if (!optionsOpen) return;
@@ -502,6 +517,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
       el.scrollTop = el.scrollHeight;
     }
   }, []);
+
+  const handleComposerSend = useCallback(
+    async (
+      text: string,
+      fromVoice: boolean,
+      enableCommandRouting: boolean,
+      attachments?: MessageAttachment[],
+    ): Promise<boolean> => {
+      const ok = await onSendText(text, fromVoice, enableCommandRouting, attachments);
+      if (ok !== false) {
+        stickToBottomRef.current = true;
+        setShowScrollBottom(false);
+        setHasUnseenBelow(false);
+        requestAnimationFrame(() => scrollToBottom(false));
+      }
+      return ok;
+    },
+    [onSendText, scrollToBottom],
+  );
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -1152,6 +1186,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
 
+      {showAgySyncNotice && session.provider === 'antigravity' && (
+        <div className="composer-notice-bar" role="status">
+          {session.remoteHost
+            ? t(
+                `Antigravity Desktop & CLI are isolated — follow-ups run via agy on ${session.remoteHost} and stay in DeskPilot.`,
+                `Antigravity 桌面端与 CLI 会话隔离，追问由 ${session.remoteHost} 上的 agy 接力并保留在 DeskPilot 中`,
+              )
+            : t(
+                'Antigravity Desktop & CLI are isolated — mobile follow-ups stay in DeskPilot and do not write back to Desktop.',
+                'Antigravity 桌面端与 CLI 会话隔离，手机追问保留在 DeskPilot 中，不会回写桌面端窗口',
+              )}
+        </div>
+      )}
+
       <VoiceComposer
         baseUrl={baseUrl}
         token={token}
@@ -1160,8 +1208,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
         isRunning={isRunning}
         cloudAsrAvailable={cloudAsrAvailable}
         prefs={prefs}
+        restoredDraft={restoredDraft}
+        onConsumeRestoredDraft={onConsumeRestoredDraft}
         onUpdatePrefs={onUpdatePrefs}
-        onSendText={onSendText}
+        onSendText={handleComposerSend}
         onCancelTurn={onCancelTurn}
       />
 
