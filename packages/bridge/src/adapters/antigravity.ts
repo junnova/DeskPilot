@@ -980,6 +980,10 @@ export class AntigravityAdapter implements AgentAdapter {
       effectivePrompt,
       '--output-format',
       'stream-json',
+      // Non-interactive print mode cannot prompt a TTY for tool approvals;
+      // allow workspace edits & commands while still honoring user deny rules in settings.json.
+      '--settings',
+      JSON.stringify({ toolPermission: 'always-proceed', agentMode: 'accept-edits' }),
     ];
     for (const dir of getAttachmentUploadDirs(attachments)) {
       args.push('--add-dir', dir);

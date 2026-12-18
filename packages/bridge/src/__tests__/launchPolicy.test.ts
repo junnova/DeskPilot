@@ -58,7 +58,7 @@ describe('agent launch policy', () => {
     await adapter.cancelTurn(session.id);
   });
 
-  it.each([false, true])('keeps the configured Antigravity permissions (SSH=%s)', async (remote) => {
+  it.each([false, true])('passes auto-proceed settings to Antigravity print mode (SSH=%s)', async (remote) => {
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
     });
@@ -77,7 +77,14 @@ describe('agent launch policy', () => {
       const payload = launcher.match(/"([A-Za-z0-9+/=]+)"\s*$/)![1];
       args = JSON.parse(Buffer.from(payload, 'base64').toString()).args;
     }
-    expect(args).toEqual(['--print', 'sample', '--output-format', 'stream-json']);
+    expect(args).toEqual([
+      '--print',
+      'sample',
+      '--output-format',
+      'stream-json',
+      '--settings',
+      JSON.stringify({ toolPermission: 'always-proceed', agentMode: 'accept-edits' }),
+    ]);
     await adapter.cancelTurn(session.id);
   });
 

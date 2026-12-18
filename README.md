@@ -96,7 +96,7 @@ Scan the QR code printed in your terminal with your phone camera to connect righ
 
 **When upgrading**, identify and stop the old daemon first. The new stop command uses an instance-specific local request and refuses to stop an unverified process. If older logs or pairing links may have been shared, stop the service, rotate the token, restart and pair again. Reinstall autostart if its arguments included a token and review existing log files.
 
-**When creating a session**, check the execution host and working directory. SSH hosts must be connected and writable. Antigravity uses the host CLI permission settings. Handle interactive approval requests on the host.
+**When creating a session**, check the execution host and working directory. SSH hosts must be connected and writable. Antigravity runs in non-interactive print mode with automatic workspace edits & command execution enabled (while still honoring user deny rules in `settings.json`).
 
 ---
 

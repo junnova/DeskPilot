@@ -988,6 +988,7 @@ a {
 
 .msg-row {
   display: flex;
+  flex-shrink: 0;
 }
 .msg-row.msg-user {
   justify-content: flex-end;
@@ -1023,6 +1024,7 @@ a {
 
 .msg-system {
   align-self: center;
+  flex-shrink: 0;
   font-size: 12.5px;
   color: var(--red-text);
   background: var(--red-soft);
@@ -1170,6 +1172,7 @@ a {
 
 /* Grouped Step Timeline Card */
 .step-group-card {
+  flex-shrink: 0;
   max-width: min(92%, 760px);
   border-radius: 12px;
   border: 1px solid var(--border);
@@ -1281,6 +1284,7 @@ a {
 
 /* Interactive Approval / Question Cards */
 .interaction-card {
+  flex-shrink: 0;
   border-radius: 15px;
   padding: 14px;
   border: 1px solid var(--amber);
@@ -2998,6 +3002,7 @@ a {
 
 .thinking-indicator {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 8px;
   align-self: flex-start;
@@ -3961,6 +3966,7 @@ a {
 }
 
 .git-file-card {
+  flex-shrink: 0;
   border: 1px solid var(--border);
   border-radius: 11px;
   background: var(--bg-card);
